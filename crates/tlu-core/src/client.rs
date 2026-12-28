@@ -40,10 +40,14 @@ impl TluClient {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(15))
+            // sinhvien1.tlu.edu.vn serves an incomplete intermediate TLS certificate chain
+            // that strict rustls/webpki-roots rejects with UnknownIssuer.
+            .danger_accept_invalid_certs(true)
+            .http1_only()
             .gzip(true)
             .deflate(true)
             .brotli(true)
-            .user_agent("TLUStudent-iOS/0.1 (Rust)")
+            .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
             .build()
             .expect("failed to initialize reqwest HTTP client");
 
@@ -90,17 +94,17 @@ impl TluClient {
         let resp = self
             .http
             .post(&url)
-            .header(ACCEPT, "application/json")
+            .header(ACCEPT, "application/json, text/plain, */*")
             .form(&form)
             .send()
             .await
-            .map_err(|e| TluError::Network(e.to_string()))?;
+            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
 
         let status = resp.status();
         let body = resp
             .text()
             .await
-            .map_err(|e| TluError::Network(e.to_string()))?;
+            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
 
         if !status.is_success() {
             return Err(map_login_error(status.as_u16(), &body));
@@ -315,7 +319,7 @@ impl TluClient {
             .headers(headers)
             .send()
             .await
-            .map_err(|e| TluError::Network(e.to_string()))?;
+            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
 
         handle_response_text(resp).await
     }
@@ -338,10 +342,21 @@ impl TluClient {
             .body(body)
             .send()
             .await
-            .map_err(|e| TluError::Network(e.to_string()))?;
+            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
 
         handle_response_text(resp).await
     }
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error;
+    let mut parts = vec![err.to_string()];
+    let mut src = err.source();
+    while let Some(s) = src {
+        parts.push(s.to_string());
+        src = s.source();
+    }
+    parts.join(" → ")
 }
 
 async fn handle_response_text(resp: reqwest::Response) -> TluResult<String> {
@@ -349,7 +364,7 @@ async fn handle_response_text(resp: reqwest::Response) -> TluResult<String> {
     let body = resp
         .text()
         .await
-        .map_err(|e| TluError::Network(e.to_string()))?;
+        .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
 
     if status.as_u16() == 401 || is_invalid_token_body(&body) {
         return Err(TluError::SessionExpired);
