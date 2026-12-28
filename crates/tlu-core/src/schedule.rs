@@ -1,0 +1,213 @@
+use std::collections::HashMap;
+
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
+
+use crate::models::{CourseHour, EnrolledCourse, Semester, TimetableSlot};
+
+/// Vietnam timezone (UTC+7).
+pub fn vietnam_offset() -> FixedOffset {
+    FixedOffset::east_opt(7 * 3600).expect("valid UTC+7 offset")
+}
+
+/// Convert epoch milliseconds into Vietnam local date (`NaiveDate`).
+pub fn epoch_ms_to_vn_date(ms: i64) -> Option<NaiveDate> {
+    if ms <= 0 {
+        return None;
+    }
+    let dt = Utc.timestamp_millis_opt(ms).single()?;
+    Some(dt.with_timezone(&vietnam_offset()).date_naive())
+}
+
+/// Format epoch milliseconds as `dd/MM/yyyy` in Vietnam timezone.
+pub fn format_vn_date(ms: i64) -> String {
+    match epoch_ms_to_vn_date(ms) {
+        Some(d) => d.format("%d/%m/%Y").to_string(),
+        None => "—".to_string(),
+    }
+}
+
+/// Today's date in Vietnam timezone.
+pub fn today_vn() -> NaiveDate {
+    Utc::now().with_timezone(&vietnam_offset()).date_naive()
+}
+
+/// Convert `chrono::Weekday` to TLU `weekIndex` (2 = Mon .. 8 = Sun).
+pub fn weekday_to_tlu_day(date: NaiveDate) -> u8 {
+    match date.weekday() {
+        chrono::Weekday::Mon => 2,
+        chrono::Weekday::Tue => 3,
+        chrono::Weekday::Wed => 4,
+        chrono::Weekday::Thu => 5,
+        chrono::Weekday::Fri => 6,
+        chrono::Weekday::Sat => 7,
+        chrono::Weekday::Sun => 8,
+    }
+}
+
+/// Compute the academic week number (1-based) of `target_date` within a semester.
+/// Falls back to week 1 if `semester.start_date` is missing or in the future.
+pub fn academic_week_for_date(semester: &Semester, target_date: NaiveDate) -> u8 {
+    let Some(start) = epoch_ms_to_vn_date(semester.start_date) else {
+        return 1;
+    };
+    // Align semester start to Monday of its week.
+    let days_from_mon = start.weekday().num_days_from_monday() as i64;
+    let week1_monday = start - Duration::days(days_from_mon);
+    let diff = (target_date - week1_monday).num_days();
+    if diff < 0 {
+        1
+    } else {
+        ((diff / 7) + 1).clamp(1, 30) as u8
+    }
+}
+
+/// Compute the Monday..Sunday date range for a given 1-based academic week.
+pub fn week_date_range(semester: &Semester, week: u8) -> Option<(NaiveDate, NaiveDate)> {
+    let start = epoch_ms_to_vn_date(semester.start_date)?;
+    let days_from_mon = start.weekday().num_days_from_monday() as i64;
+    let week1_monday = start - Duration::days(days_from_mon);
+    let monday = week1_monday + Duration::days((week.saturating_sub(1) as i64) * 7);
+    let sunday = monday + Duration::days(6);
+    Some((monday, sunday))
+}
+
+/// Total number of weeks spanned by a list of courses (minimum 15).
+pub fn max_semester_week(courses: &[EnrolledCourse]) -> u8 {
+    courses
+        .iter()
+        .flat_map(|c| c.timetables.iter())
+        .map(|t| t.to_week)
+        .max()
+        .unwrap_or(15)
+        .max(1)
+}
+
+/// Resolved class session ready to render in either "Hôm nay" or "Lưới tuần".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleSession {
+    pub course_id: i64,
+    pub subject_code: String,
+    pub subject_name: String,
+    pub class_code: String,
+    pub credits: u8,
+    pub day_of_week: u8,
+    pub start_period: u8,
+    pub end_period: u8,
+    pub start_time: String,
+    pub end_time: String,
+    pub room: String,
+    pub lecturer: String,
+    pub from_week: u8,
+    pub to_week: u8,
+    /// Color index (0..8) deterministically assigned by subject code.
+    pub color_index: usize,
+}
+
+impl ScheduleSession {
+    pub fn period_span(&self) -> u8 {
+        self.end_period.saturating_sub(self.start_period) + 1
+    }
+}
+
+/// Build a lookup map from period index/id -> `CourseHour`.
+pub fn build_hour_map(hours: &[CourseHour]) -> HashMap<u8, CourseHour> {
+    let source = if hours.is_empty() {
+        CourseHour::default_tlu_hours()
+    } else {
+        hours.to_vec()
+    };
+    let mut map = HashMap::new();
+    for h in source {
+        map.insert(h.index_number, h);
+    }
+    map
+}
+
+fn resolve_time_range(slot: &TimetableSlot, hours: &HashMap<u8, CourseHour>) -> (String, String) {
+    let start = hours
+        .get(&slot.start_hour)
+        .map(|h| h.start_string.clone())
+        .unwrap_or_else(|| format!("T{}", slot.start_hour));
+    let end = hours
+        .get(&slot.end_hour)
+        .map(|h| h.end_string.clone())
+        .unwrap_or_else(|| format!("T{}", slot.end_hour));
+    (start, end)
+}
+
+fn subject_color_index(code: &str, name: &str) -> usize {
+    let key = if !code.is_empty() { code } else { name };
+    let hash: usize = key
+        .bytes()
+        .fold(17usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    hash % 8
+}
+
+fn slot_active_in_week(slot: &TimetableSlot, week: u8) -> bool {
+    if slot.from_week == 0 && slot.to_week == 0 {
+        return true;
+    }
+    let from = if slot.from_week == 0 { 1 } else { slot.from_week };
+    let to = if slot.to_week == 0 { 52 } else { slot.to_week };
+    week >= from && week <= to
+}
+
+/// Build all scheduled class sessions for a specific academic week (sorted by day & period).
+pub fn sessions_for_week(
+    courses: &[EnrolledCourse],
+    hours: &[CourseHour],
+    week: u8,
+) -> Vec<ScheduleSession> {
+    let hour_map = build_hour_map(hours);
+    let mut out = Vec::new();
+
+    for course in courses {
+        let color_index = subject_color_index(&course.subject_code, &course.subject_name);
+        for slot in &course.timetables {
+            if !slot_active_in_week(slot, week) {
+                continue;
+            }
+            let (start_time, end_time) = resolve_time_range(slot, &hour_map);
+            let lecturer = if !slot.teacher_name.is_empty() {
+                slot.teacher_name.clone()
+            } else {
+                course.lecturer_name.clone()
+            };
+            out.push(ScheduleSession {
+                course_id: course.id,
+                subject_code: course.subject_code.clone(),
+                subject_name: course.subject_name.clone(),
+                class_code: course.class_code.clone(),
+                credits: course.credits,
+                day_of_week: slot.day_of_week,
+                start_period: slot.start_hour.max(1),
+                end_period: slot.end_hour.max(slot.start_hour.max(1)),
+                start_time,
+                end_time,
+                room: slot.full_room(),
+                lecturer,
+                from_week: slot.from_week,
+                to_week: slot.to_week,
+                color_index,
+            });
+        }
+    }
+
+    out.sort_by_key(|s| (s.day_of_week, s.start_period, s.end_period));
+    out
+}
+
+/// Build the list of classes for a specific calendar date ("Lịch học hôm nay").
+pub fn sessions_for_date(
+    courses: &[EnrolledCourse],
+    hours: &[CourseHour],
+    semester: &Semester,
+    date: NaiveDate,
+) -> Vec<ScheduleSession> {
+    let week = academic_week_for_date(semester, date);
+    let day = weekday_to_tlu_day(date);
+    sessions_for_week(courses, hours, week)
+        .into_iter()
+        .filter(|s| s.day_of_week == day)
+        .collect()
+}

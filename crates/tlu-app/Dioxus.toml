@@ -1,0 +1,8 @@
+[application]
+name = "tlu_student"
+default_platform = "ios"
+
+[bundle]
+identifier = "vn.edu.tlu.student.personal"
+publisher = "TLU Student Personal"
+short_description = "App cá nhân xem lịch học, lịch thi, học phí, điểm & đăng ký môn ĐH Thủy Lợi"

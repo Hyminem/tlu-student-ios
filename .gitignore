@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.ipa
+*.app
+.DS_Store
+session.json

@@ -1,0 +1,64 @@
+name: Build iOS App (.ipa)
+
+on:
+  push:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+jobs:
+  test-core:
+    name: Rust Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p tlu-core
+      - run: cargo test -p tlu-app --no-default-features --features ssr
+
+  build-ios-ipa:
+    name: Build Unsigned iOS .ipa
+    needs: test-core
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install Dioxus CLI v0.7.10 (prebuilt macOS)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fL "https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-aarch64-apple-darwin.tar.gz" -o /tmp/dx.tar.gz
+          tar -xzf /tmp/dx.tar.gz -C "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/dx"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/dx" --version
+
+      - name: Build iOS Release .app (aarch64-apple-ios)
+        working-directory: crates/tlu-app
+        run: |
+          dx build --platform ios --target aarch64-apple-ios --release
+
+      - name: Package Unsigned .ipa for Sideloading (AltStore / SideStore / Sideloadly)
+        run: |
+          APP_PATH=$(find target/dx -name "*.app" -type d | head -n 1)
+          echo "Found .app bundle: $APP_PATH"
+          if [ -z "$APP_PATH" ]; then
+            echo "Could not find built .app bundle!"
+            find target/dx -maxdepth 5 || true
+            exit 1
+          fi
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          cd dist
+          zip -r -y TLUStudent-unsigned.ipa Payload
+          ls -lh TLUStudent-unsigned.ipa
+
+      - name: Upload .ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TLUStudent-iOS-unsigned-ipa
+          path: dist/TLUStudent-unsigned.ipa
+          retention-days: 30

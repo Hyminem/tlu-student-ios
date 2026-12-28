@@ -1,0 +1,280 @@
+pub mod client;
+pub mod conflict;
+pub mod demo;
+pub mod error;
+pub mod gpa;
+pub mod models;
+pub mod program;
+pub mod schedule;
+pub mod storage;
+
+pub use client::{TluClient, DEFAULT_TLU_BASE_URL};
+pub use conflict::{
+    detect_conflicts_against_enrolled, detect_conflicts_against_selected, slots_overlap,
+    ScheduleConflict,
+};
+pub use demo::{build_demo_dataset, DemoDataset};
+pub use error::{TluError, TluResult};
+pub use gpa::{
+    analyze_gpa_improvement, calculate_gpa, gpa4_to_letter, simulate_gpa_with_overrides,
+    CustomSimulationResult, GpaImprovementAnalysis, GpaSummary, RetakeCandidate, RetakePlan,
+    RetakePlanItem, SemesterGpa,
+};
+pub use models::*;
+pub use program::{
+    build_blocks_from_flat_subjects, is_excluded_gpa_block_name, is_excluded_gpa_subject,
+    summarize_education_program,
+};
+pub use schedule::{
+    academic_week_for_date, epoch_ms_to_vn_date, format_vn_date, max_semester_week,
+    sessions_for_date, sessions_for_week, today_vn, week_date_range, weekday_to_tlu_day,
+    ScheduleSession,
+};
+
+/// Format VND amounts with dot separators (e.g., `5.400.000 đ`).
+pub fn format_vnd(amount: f64) -> String {
+    let negative = amount < 0.0;
+    let rounded = amount.abs().round() as u64;
+    let s = rounded.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3 + 4);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    let formatted: String = out.chars().rev().collect();
+    if negative {
+        format!("-{formatted} đ")
+    } else {
+        format!("{formatted} đ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::{
+        parse_auth_token, parse_current_user, parse_enrolled_courses, parse_exam_rooms,
+        parse_registration_action, parse_registration_data, parse_student_marks, parse_tuition,
+    };
+    use chrono::NaiveDate;
+
+    #[test]
+    fn parses_oauth_token_and_preserves_raw_json() {
+        let raw = r#"{"access_token":"abc123","token_type":"bearer","refresh_token":"ref456","expires_in":3599,"scope":"read write"}"#;
+        let tok = parse_auth_token(raw).unwrap();
+        assert_eq!(tok.access_token, "abc123");
+        assert_eq!(tok.raw_json, raw);
+        assert_eq!(tok.expires_in, 3599);
+    }
+
+    #[test]
+    fn parses_current_user_person_id() {
+        let raw = r#"{"id":10,"username":"2454084153","displayName":"Nguyen Van A","email":"a@e.tlu.edu.vn","person":{"id":98765}}"#;
+        let user = parse_current_user(raw).unwrap();
+        assert_eq!(user.person_id, 98765);
+        assert_eq!(user.student_code, "2454084153");
+        assert_eq!(user.full_name, "Nguyen Van A");
+    }
+
+    #[test]
+    fn parses_enrolled_courses_and_weekly_sessions() {
+        let raw = r#"[{
+            "id": 100,
+            "subjectName": "Giải tích 1",
+            "subjectCode": "MATH101",
+            "numberOfCredit": 3,
+            "courseSubject": {
+                "classCode": "66CNTT1",
+                "lecturer": {"name": "TS. A"},
+                "timetables": [{
+                    "id": 1,
+                    "weekIndex": 2,
+                    "fromWeek": 1,
+                    "toWeek": 10,
+                    "startHour": {"id": 1, "indexNumber": 1},
+                    "endHour": {"id": 3, "indexNumber": 3},
+                    "room": {"name": "201-B5", "building": {"name": "B5"}}
+                }]
+            }
+        }]"#;
+        let courses = parse_enrolled_courses(raw).unwrap();
+        assert_eq!(courses.len(), 1);
+        let sessions_w5 = sessions_for_week(&courses, &CourseHour::default_tlu_hours(), 5);
+        assert_eq!(sessions_w5.len(), 1);
+        assert_eq!(sessions_w5[0].start_time, "07:00");
+        assert_eq!(sessions_w5[0].end_time, "09:40");
+        let sessions_w12 = sessions_for_week(&courses, &CourseHour::default_tlu_hours(), 12);
+        assert!(sessions_w12.is_empty());
+    }
+
+    #[test]
+    fn detects_registration_schedule_conflict() {
+        let demo = build_demo_dataset();
+        let selected: Vec<&RegistrationClass> = demo
+            .registration
+            .subjects
+            .iter()
+            .flat_map(|s| s.classes.iter())
+            .filter(|c| c.is_selected)
+            .collect();
+
+        // Class 7010 is Monday periods 2-4, overlapping Rust (Monday periods 1-3)
+        let conflicting_class = &demo.registration.subjects[1].classes[0];
+        let conflicts = detect_conflicts_against_selected(conflicting_class, &selected);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].overlap_start_period, 2);
+        assert_eq!(conflicts[0].overlap_end_period, 3);
+        assert!(conflicts[0].describe().contains("Thứ 2"));
+
+        // Class 7011 is Wednesday periods 1-3, no conflict
+        let safe_class = &demo.registration.subjects[1].classes[1];
+        assert!(detect_conflicts_against_selected(safe_class, &selected).is_empty());
+    }
+
+    #[test]
+    fn calculates_gpa_with_retakes_and_non_gpa_subjects() {
+        let raw = r#"[
+            {"mark": 4.8, "markQT": 5.0, "markTHI": 4.7, "charMark": "D", "studyTime": 1, "examRound": 1,
+             "subject": {"subjectCode": "CSE101", "subjectName": "CS", "numberOfCredit": 3, "isCalculateMark": true},
+             "semester": {"id": 1, "semesterCode": "1_2025", "semesterName": "HK1"}},
+            {"mark": 9.0, "markQT": 9.0, "markTHI": 9.0, "charMark": "A", "studyTime": 2, "examRound": 1,
+             "subject": {"subjectCode": "CSE101", "subjectName": "CS", "numberOfCredit": 3, "isCalculateMark": true},
+             "semester": {"id": 2, "semesterCode": "2_2025", "semesterName": "HK2"}},
+            {"mark": 7.5, "markQT": 7.5, "markTHI": 7.5, "charMark": "B", "studyTime": 1, "examRound": 1,
+             "subject": {"subjectCode": "PE101", "subjectName": "GDTC", "numberOfCredit": 1, "isCalculateMark": false},
+             "semester": {"id": 1, "semesterCode": "1_2025", "semesterName": "HK1"}}
+        ]"#;
+        let marks = parse_student_marks(raw).unwrap();
+        let gpa = calculate_gpa(&marks);
+        // CSE101 retaken from D (1.0) to A (4.0) -> only A counted for 3 credits; PE101 excluded from GPA
+        assert_eq!(gpa.total_counted_credits, 3);
+        assert_eq!(gpa.total_passed_credits, 4);
+        assert!((gpa.gpa_4 - 4.0).abs() < 0.001);
+        assert_eq!(gpa.standing, "Xuất sắc");
+
+        // Verify strict TLU 5-tier scale ABCDF -> 4, 3, 2, 1, 0
+        assert_eq!(crate::gpa::letter_to_gpa4("A"), Some(4.0));
+        assert_eq!(crate::gpa::letter_to_gpa4("B"), Some(3.0));
+        assert_eq!(crate::gpa::letter_to_gpa4("C"), Some(2.0));
+        assert_eq!(crate::gpa::letter_to_gpa4("D"), Some(1.0));
+        assert_eq!(crate::gpa::letter_to_gpa4("F"), Some(0.0));
+        assert_eq!(crate::gpa::letter_to_gpa4("B+"), None);
+    }
+
+    #[test]
+    fn parses_exam_rooms_tuition_and_registration_pascal_case() {
+        let exam_raw = r#"[{"id":1,"subjectName":"Toán","examCode":"012","examRoom":{"examDate":1735689600000,"startHour":{"startString":"07:30"},"room":{"name":"101-B5","building":{"name":"B5"}},"examMethod":{"name":"Viết"}}}]"#;
+        let rooms = parse_exam_rooms(exam_raw, 1).unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].exam_code, "012");
+        assert_eq!(rooms[0].room_name, "101-B5");
+
+        let tuition_raw = r#"{"totalReceiveAble":5000000,"totalReceived":2000000,"differenceAmount":3000000,"receiveAbleDtos":[{"id":1,"amount":5000000,"amountReceived":2000000,"isComplete":false,"semester":{"semesterName":"HK1"},"details":[{"feeItem":{"name":"Học phí"},"amount":5000000,"totalAmount":5000000}]}]}"#;
+        let tuition = parse_tuition(tuition_raw).unwrap();
+        assert_eq!(tuition.remaining_amount, 3_000_000.0);
+        assert_eq!(tuition.items.len(), 1);
+
+        let reg_raw = r#"{"CourseRegisterViewObject":{"ListSubjectRegistrationDtos":[{"SubjectName":"Rust","NumberOfCredit":3,"CourseSubjectDtos":[{"Id":9,"Code":"R1","MaxStudent":40,"NumberStudent":10,"IsSelected":false,"IsFullClass":false,"Timetables":[]}]}]}}"#;
+        let reg = parse_registration_data(79, reg_raw).unwrap();
+        assert_eq!(reg.subjects.len(), 1);
+        assert_eq!(reg.subjects[0].classes[0].code, "R1");
+
+        let act = parse_registration_action(r#"{"Status":0,"Message":"Đăng ký thành công"}"#).unwrap();
+        assert!(act.success);
+    }
+
+    #[test]
+    fn formats_vnd_and_academic_week() {
+        assert_eq!(format_vnd(5_400_000.0), "5.400.000 đ");
+        assert_eq!(format_vnd(0.0), "0 đ");
+
+        let sem = Semester {
+            id: 1,
+            semester_code: "1".to_string(),
+            semester_name: "HK1".to_string(),
+            // 2026-09-07 00:00:00 UTC+7 (Monday)
+            start_date: 1788714000000,
+            end_date: 0,
+            is_current: true,
+            ordinal_numbers: 1,
+            register_periods: vec![],
+        };
+        let d = NaiveDate::from_ymd_opt(2026, 9, 16).unwrap();
+        assert_eq!(academic_week_for_date(&sem, d), 2);
+    }
+
+    #[test]
+    fn parses_education_program_blocks_and_progress() {
+        let info_json = r#"[{
+            "student": {
+                "enrollmentClass": {
+                    "classCode": "66CNTT1",
+                    "program": {"id": 42, "name": "Kỹ thuật phần mềm"},
+                    "speciality": {"name": "Công nghệ thông tin"},
+                    "department": {"name": "Khoa CNTT"},
+                    "courseyear": {"name": "K66"}
+                }
+            }
+        }]"#;
+        let info = crate::client::parse_program_info_from_summary(info_json).unwrap();
+        assert_eq!(info.program_id, 42);
+        assert_eq!(info.class_code, "66CNTT1");
+
+        let tree_json = r#"{"content": [
+            {
+                "id": 1, "blockType": 1, "displayName": "Kiến thức đại cương",
+                "passedCredits": 6, "totalCredit": 9, "isComplete": false,
+                "listProgramSubject": [
+                    {"id": 11, "subject": {"subjectCode": "MATH101", "subjectName": "Giải tích 1", "numberOfCredit": 3}, "hasMark": true, "result": 1},
+                    {"id": 12, "subject": {"subjectCode": "MATH201", "subjectName": "Giải tích 2", "numberOfCredit": 3}, "hasMark": true, "result": 1},
+                    {"id": 13, "subject": {"subjectCode": "PHYS101", "subjectName": "Vật lý đại cương", "numberOfCredit": 3}, "hasMark": false, "result": 0}
+                ],
+                "children": []
+            },
+            {
+                "id": 2, "blockType": 2, "displayName": "Giáo dục thể chất",
+                "passedCredits": 1, "totalCredit": 3, "isComplete": false,
+                "listProgramSubject": [
+                    {"id": 21, "subject": {"subjectCode": "PE101", "subjectName": "GDTC 1", "numberOfCredit": 1}, "hasMark": true, "result": 1},
+                    {"id": 22, "subject": {"subjectCode": "PE102", "subjectName": "GDTC 2", "numberOfCredit": 2}, "hasMark": false, "result": 0}
+                ],
+                "children": []
+            }
+        ]}"#;
+        let blocks = crate::client::parse_education_program_blocks(tree_json).unwrap();
+        let progress = summarize_education_program(info, blocks, &[]);
+        assert_eq!(progress.total_required_credits, 12);
+        assert_eq!(progress.total_passed_credits, 7);
+        assert_eq!(progress.remaining_credits, 5);
+        // Only MATH/PHYS block counts toward GPA remaining credits (3 TC), GDTC (2 TC) is excluded
+        assert_eq!(progress.remaining_gpa_credits, 3);
+        assert!((progress.completion_percent - 58.3).abs() < 0.2);
+    }
+
+    #[test]
+    fn analyzes_gpa_improvement_to_b_and_a() {
+        let demo = build_demo_dataset();
+        let analysis = analyze_gpa_improvement(&demo.grades, 3.20, 0, 3.0);
+        assert!(!analysis.candidates.is_empty());
+        // Candidate with lowest grade (D = 1.0) should rank first
+        assert_eq!(analysis.candidates[0].current_letter, "D");
+        assert!((analysis.candidates[0].current_gpa4 - 1.0).abs() < 0.001);
+        // Improving selected courses to A (4.0) should hit 3.20
+        assert!(analysis.plan_to_a.reaches_target);
+        assert!(analysis.plan_to_a.resulting_gpa >= 3.20);
+        assert!(!analysis.plan_to_a.items.is_empty());
+
+        // Custom simulation with the recommended plan_to_a overrides must match
+        let mut overrides = std::collections::HashMap::new();
+        for item in &analysis.plan_to_a.items {
+            overrides.insert(item.subject_code.to_uppercase(), item.to_gpa4);
+        }
+        let sim = simulate_gpa_with_overrides(&demo.grades, 3.20, 0, 3.0, &overrides);
+        assert!(sim.reaches_target);
+        assert!(sim.simulated_gpa >= 3.20);
+        assert_eq!(sim.retake_credits, analysis.plan_to_a.total_retake_credits);
+    }
+}
+
