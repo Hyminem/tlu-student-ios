@@ -24,9 +24,8 @@ pub use gpa::{
 };
 pub use models::*;
 pub use notifications::{
-    build_upcoming_reminders, request_ios_notification_permission,
-    schedule_test_notification_in_5s, sync_ios_notifications, ReminderKind, ScheduledReminder,
-    MAX_IOS_NOTIFICATIONS,
+    build_upcoming_reminders, request_ios_notification_permission, sync_ios_notifications,
+    ReminderKind, ScheduledReminder, MAX_IOS_NOTIFICATIONS,
 };
 pub use program::{
     build_blocks_from_flat_subjects, is_excluded_gpa_block_name, is_excluded_gpa_subject,
@@ -37,10 +36,10 @@ pub use resilience::{
     pick_main_register_period, HostHealth, TLU_MIRROR_HOSTS,
 };
 pub use schedule::{
-    academic_week_for_date, epoch_ms_to_vn_date, format_vn_date, max_semester_week,
-    sessions_for_date, sessions_for_registration_classes, sessions_for_week, today_vn,
-    week_date_range, weekday_to_tlu_day, phase_split_week, session_phase, StudyPhase,
-    ScheduleSession,
+    academic_week_for_date, class_phase, epoch_ms_to_vn_date, format_vn_date, max_semester_week,
+    phase_split_week, registration_split_week, session_phase, sessions_for_date,
+    sessions_for_registration_classes, sessions_for_week, today_vn, week_date_range,
+    weekday_to_tlu_day, ScheduleSession, StudyPhase,
 };
 pub use storage::PinnedCourse;
 
@@ -84,10 +83,10 @@ mod tests {
 
     #[test]
     fn parses_current_user_person_id() {
-        let raw = r#"{"id":10,"username":"2454084153","displayName":"Nguyen Van A","email":"a@e.tlu.edu.vn","person":{"id":98765}}"#;
+        let raw = r#"{"id":10,"username":"2251060001","displayName":"Nguyen Van A","email":"a@e.tlu.edu.vn","person":{"id":98765}}"#;
         let user = parse_current_user(raw).unwrap();
         assert_eq!(user.person_id, 98765);
-        assert_eq!(user.student_code, "2454084153");
+        assert_eq!(user.student_code, "2251060001");
         assert_eq!(user.full_name, "Nguyen Van A");
     }
 
@@ -392,6 +391,18 @@ mod tests {
         assert_eq!(session_phase(&s2, split), StudyPhase::Phase2);
         assert_eq!(session_phase(&s3, split), StudyPhase::FullSemester);
         assert_eq!(StudyPhase::Phase1.label(), "Giai đoạn 1");
+
+        // Verify class_phase & registration_split_week
+        let mut p1_cls = demo.registration.subjects[0].classes[0].clone();
+        p1_cls.timetables[0].from_week = 1;
+        p1_cls.timetables[0].to_week = 8;
+        let mut p2_cls = demo.registration.subjects[0].classes[0].clone();
+        p2_cls.timetables[0].from_week = 9;
+        p2_cls.timetables[0].to_week = 16;
+        let reg_split = registration_split_week(None, &[p1_cls.clone(), p2_cls.clone()], 0);
+        assert_eq!(reg_split, 8);
+        assert_eq!(class_phase(&p1_cls, reg_split), StudyPhase::Phase1);
+        assert_eq!(class_phase(&p2_cls, reg_split), StudyPhase::Phase2);
     }
 }
 

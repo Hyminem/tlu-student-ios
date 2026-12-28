@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chính sách quyền riêng tư — TLU Student</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+      line-height: 1.65;
+      color: #1f2937;
+      background: #f9fafb;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { color: #e5e7eb; background: #0d0f14; }
+      .card { background: #161922; border-color: #272c3a; }
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 16px;
+      padding: 24px;
+      margin-top: 20px;
+    }
+    h1 { font-size: 26px; margin-bottom: 6px; }
+    h2 { font-size: 18px; margin-top: 22px; margin-bottom: 8px; }
+    .meta { color: #6b7280; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <h1>Chính sách quyền riêng tư — TLU Student</h1>
+  <p class="meta">Cập nhật lần cuối: 28/12/2026 • Phiên bản ứng dụng: 1.0.0</p>
+
+  <div class="card">
+    <h2>1. Tuyên bố ứng dụng độc lập</h2>
+    <p>
+      <strong>TLU Student</strong> là ứng dụng tiện ích độc lập được phát triển để hỗ trợ sinh viên tra cứu lịch học, lịch thi, học phí, kết quả học tập và đăng ký tín chỉ thuận tiện trên iPhone. Ứng dụng <strong>không trực thuộc và không đại diện chính thức</strong> cho Trường Đại học Thủy Lợi.
+    </p>
+
+    <h2>2. Dữ liệu chúng tôi KHÔNG thu thập</h2>
+    <p>
+      Nhà phát triển không vận hành máy chủ trung gian để lưu trữ hay thu thập dữ liệu sinh viên. Ứng dụng không tích hợp SDK quảng cáo, không theo dõi hành vi người dùng (<code>NSPrivacyTracking = false</code>), không thu thập dữ liệu vị trí, danh bạ hay ảnh.
+    </p>
+
+    <h2>3. Cách ứng dụng kết nối và lưu trữ cục bộ</h2>
+    <ul>
+      <li><strong>Kết nối trực tiếp:</strong> Toàn bộ yêu cầu đăng nhập và tra cứu đi trực tiếp từ thiết bị iOS của bạn tới cổng thông tin <code>sinhvien1.tlu.edu.vn</code> qua HTTPS.</li>
+      <li><strong>Lưu trữ trên máy:</strong> Mã phiên đăng nhập (OAuth token), danh sách môn học đã ghim và bộ nhớ đệm danh sách lớp chỉ được lưu cục bộ trong hộp cát (sandbox) của ứng dụng trên iPhone. Mật khẩu tài khoản không bao giờ được ghi xuống ổ đĩa.</li>
+      <li><strong>Thông báo cục bộ:</strong> Quyền thông báo (<code>UNUserNotificationCenter</code>) chỉ dùng để hẹn giờ nhắc lịch thi (trước 3 ngày) và lịch học (trước 30 phút) hoàn toàn trên thiết bị, không dùng dịch vụ đẩy từ xa (push server).</li>
+    </ul>
+
+    <h2>4. Quyền xóa dữ liệu của người dùng</h2>
+    <p>
+      Bạn có thể xóa toàn bộ dữ liệu đã lưu trên iPhone bất kỳ lúc nào bằng cách mở mục <strong>Thông tin &amp; Quyền riêng tư</strong> (biểu tượng chiếc khiên trên thanh tiêu đề) và chọn <strong>Xóa toàn bộ dữ liệu trên máy &amp; Đăng xuất</strong>, hoặc gỡ cài đặt ứng dụng.
+    </p>
+
+    <h2>5. Hỗ trợ &amp; Liên hệ</h2>
+    <p>
+      Nếu có thắc mắc về quyền riêng tư hoặc cần hỗ trợ kỹ thuật, vui lòng tạo yêu cầu tại trang hỗ trợ của nhà phát triển trên GitHub.
+    </p>
+  </div>
+</body>
+</html>

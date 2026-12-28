@@ -239,30 +239,3 @@ pub fn sync_ios_notifications(reminders: &[ScheduledReminder]) -> usize {
         reminders.len().min(MAX_IOS_NOTIFICATIONS)
     }
 }
-
-/// Schedule a one-off immediate test notification firing in 5 seconds (for verifying iOS permissions).
-pub fn schedule_test_notification_in_5s() {
-    let fire_secs = Utc::now().timestamp() + 5;
-    #[cfg(target_os = "ios")]
-    {
-        if let (Ok(id), Ok(title), Ok(body)) = (
-            CString::new("tlu_test_ping"),
-            CString::new("TLU Student • Thông báo hoạt động"),
-            CString::new("Thông báo đã hoạt động: lịch thi báo trước 3 ngày (giờ, ngày, phòng thi), lịch học báo trước 30 phút (môn & phòng học)."),
-        ) {
-            unsafe {
-                tlu_ios_request_notification_permission();
-                tlu_ios_schedule_notification(
-                    id.as_ptr(),
-                    title.as_ptr(),
-                    body.as_ptr(),
-                    fire_secs as f64,
-                );
-            }
-        }
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        let _ = fire_secs;
-    }
-}

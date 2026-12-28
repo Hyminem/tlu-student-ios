@@ -7,7 +7,8 @@ mod state;
 use components::{
     exam_view::ExamView,
     grades_view::GradesView,
-    icons::{GeminiSparkle, IconBell, IconLogout, IconMoon, IconRefresh, IconSun},
+    icons::{GeminiSparkle, IconBell, IconLogout, IconMoon, IconRefresh, IconShield, IconSun},
+    legal_sheet::LegalSheet,
     login_view::LoginView,
     registration_view::RegistrationView,
     schedule_view::ScheduleView,
@@ -36,6 +37,7 @@ pub fn App() -> Element {
     });
 
     let is_auth = *state.is_authenticated.read();
+    let show_legal = *state.show_legal_sheet.read();
     let theme = if *state.dark_mode.read() {
         "dark"
     } else {
@@ -53,6 +55,9 @@ pub fn App() -> Element {
                 LoginView {}
             } else {
                 AuthenticatedShell {}
+            }
+            if show_legal {
+                LegalSheet {}
             }
         }
     }
@@ -143,6 +148,12 @@ fn AuthenticatedShell() -> Element {
                     }
                     button {
                         class: "circle-btn",
+                        title: "Thông tin & Quyền riêng tư",
+                        onclick: move |_| state.show_legal_sheet.set(true),
+                        IconShield { size: 16 }
+                    }
+                    button {
+                        class: "circle-btn",
                         title: "Đăng xuất",
                         onclick: move |_| state.logout(),
                         IconLogout { size: 17 }
@@ -159,7 +170,7 @@ fn AuthenticatedShell() -> Element {
                                 div { class: "row-start",
                                     IconBell { size: 16 }
                                     span { style: "font-weight: 600; font-size: 15px;",
-                                        "Nhắc lịch tự động trên iPhone"
+                                        "Nhắc lịch tự động"
                                     }
                                 }
                                 div { class: "muted", style: "font-size: 12.5px; margin-top: 3px;",
@@ -183,11 +194,6 @@ fn AuthenticatedShell() -> Element {
                                 } else {
                                     "Bật thông báo"
                                 }
-                            }
-                            button {
-                                class: "chip",
-                                onclick: move |_| state.send_test_notification(),
-                                "Gửi thử (sau 5s)"
                             }
                         }
 
@@ -258,8 +264,10 @@ mod tests {
         let html = dioxus_ssr::render_element(rsx! { App {} });
         assert!(html.contains("TLU Student"));
         assert!(html.contains("sinhvien1.tlu.edu.vn"));
+        assert!(html.contains("Chính sách quyền riêng tư"));
         assert!(!html.contains("Demo"));
         assert!(!html.contains("dùng thử"));
+        assert!(!html.contains("2454084153"));
     }
 
     #[component]
@@ -278,6 +286,7 @@ mod tests {
         });
         assert!(schedule_html.contains("Lịch học"));
         assert!(schedule_html.contains("Lưới tuần"));
+        assert!(!schedule_html.contains("Gửi thử"));
 
         let exam_html = dioxus_ssr::render_element(rsx! {
             FixtureTabHarness { tab: AppTab::Exams }
@@ -292,6 +301,8 @@ mod tests {
         assert!(reg_html.contains("Danh sách ghim"));
         assert!(reg_html.contains("Săn môn tự động"));
         assert!(reg_html.contains("Bắt đầu săn môn"));
+        assert!(reg_html.contains("Giai đoạn 1"));
+        assert!(reg_html.contains("Giai đoạn 2"));
         assert!(reg_html.contains("Trùng với Lập trình hệ thống với Rust"));
         assert!(reg_html.contains("TKB tuần dự kiến"));
         assert!(reg_html.contains("timetable-grid"));

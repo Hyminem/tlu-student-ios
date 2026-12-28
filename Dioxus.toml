@@ -1,12 +1,9 @@
 [application]
-name = "tlu_student"
+name = "TLU Student"
 default_platform = "ios"
 
-[web.app]
-title = "TLU Student"
-
 [bundle]
-identifier = "vn.edu.tlu.student.personal"
-publisher = "TLU Student Personal"
-copyright = "Personal Utility App for TLU"
-short_description = "Xem lịch học, lịch thi, học phí, điểm & đăng ký môn TLU"
+identifier = "com.hyminem.tlustudent"
+publisher = "TLU Student"
+short_description = "Ứng dụng hỗ trợ xem lịch học, lịch thi, học phí, kết quả học tập và đăng ký tín chỉ"
+copyright = "Copyright © 2026 TLU Student"

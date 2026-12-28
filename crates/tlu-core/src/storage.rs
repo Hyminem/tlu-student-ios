@@ -130,3 +130,16 @@ pub fn load_pinned_courses() -> TluResult<Vec<PinnedCourse>> {
     Ok(items)
 }
 
+
+/// Delete all locally cached application data (session, offline registration cache, pinned list).
+/// Required to satisfy App Store privacy & on-device data deletion controls.
+pub fn clear_all_local_data() -> TluResult<()> {
+    for path_res in [session_path(), reg_cache_path(), pinned_path()] {
+        if let Ok(path) = path_res {
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use tlu_core::{
-    day_of_week_label, detect_conflicts_against_enrolled, detect_conflicts_against_selected,
-    phase_split_week, session_phase, sessions_for_registration_classes, RegistrationClass,
-    ScheduleConflict,
+    class_phase, day_of_week_label, detect_conflicts_against_enrolled,
+    detect_conflicts_against_selected, max_semester_week, registration_split_week, session_phase,
+    sessions_for_registration_classes, RegistrationClass, ScheduleConflict, StudyPhase,
 };
 
 use crate::components::icons::{
@@ -19,11 +19,37 @@ enum RegFilter {
     Available,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhaseFilter {
+    All,
+    Phase1,
+    Phase2,
+}
+
+impl PhaseFilter {
+    fn matches(self, phase: StudyPhase) -> bool {
+        match self {
+            PhaseFilter::All => true,
+            PhaseFilter::Phase1 => phase == StudyPhase::Phase1,
+            PhaseFilter::Phase2 => phase == StudyPhase::Phase2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            PhaseFilter::All => "Tất cả giai đoạn",
+            PhaseFilter::Phase1 => "Giai đoạn 1",
+            PhaseFilter::Phase2 => "Giai đoạn 2",
+        }
+    }
+}
+
 #[component]
 pub fn RegistrationView() -> Element {
     let state = use_context::<AppState>();
     let mut search = use_signal(String::new);
     let mut filter = use_signal(|| RegFilter::All);
+    let mut phase_filter = use_signal(|| PhaseFilter::All);
     let mut show_planned = use_signal(|| true);
     let mut planned_selected = use_signal(|| Option::<GridEntry>::None);
 
@@ -51,6 +77,7 @@ pub fn RegistrationView() -> Element {
 
     let query = search.read().trim().to_lowercase();
     let active_filter = *filter.read();
+    let active_phase = *phase_filter.read();
 
     let selected_classes: Vec<RegistrationClass> = reg_data
         .as_ref()
@@ -81,7 +108,12 @@ pub fn RegistrationView() -> Element {
         .filter(|p| !selected_classes.iter().any(|c| c.id == p.class.id))
         .map(|p| p.class.clone())
         .collect();
-    let planned_entries: Vec<GridEntry> =
+    let planned_split = registration_split_week(
+        reg_data.as_ref(),
+        &pinned_only,
+        max_semester_week(&enrolled_courses),
+    );
+    let planned_entries_all: Vec<GridEntry> =
         sessions_for_registration_classes(&selected_classes, &hours, None)
             .into_iter()
             .map(|session| GridEntry { session, kind: GridKind::Registered })
@@ -91,15 +123,19 @@ pub fn RegistrationView() -> Element {
                     .map(|session| GridEntry { session, kind: GridKind::Pinned }),
             )
             .collect();
+    let planned_entries: Vec<GridEntry> = planned_entries_all
+        .iter()
+        .filter(|e| active_phase.matches(session_phase(&e.session, planned_split)))
+        .cloned()
+        .collect();
+    let hidden_other_phase_count = planned_entries_all
+        .len()
+        .saturating_sub(planned_entries.len());
     let planned_conflicts = planned_entries
         .iter()
         .filter(|e| entry_has_conflict(e, &planned_entries))
         .count();
     let show_planned_now = *show_planned.read();
-    let planned_split = {
-        let all: Vec<_> = planned_entries.iter().map(|e| e.session.clone()).collect();
-        phase_split_week(&all)
-    };
 
     rsx! {
         // ====================================================================
@@ -198,11 +234,47 @@ pub fn RegistrationView() -> Element {
         }
 
         // ====================================================================
-        // TKB tuần dự kiến: lớp đã đăng ký + lớp đã ghim trên cùng 1 lưới tuần
+        // Bộ lọc Giai đoạn 1 / Giai đoạn 2 — đồng bộ TKB dự kiến & danh sách lớp
         // ====================================================================
-        if !planned_entries.is_empty() {
+        div { class: "segmented",
+            button {
+                class: if active_phase == PhaseFilter::All { "seg-btn active" } else { "seg-btn" },
+                onclick: move |_| {
+                    phase_filter.set(PhaseFilter::All);
+                    planned_selected.set(None);
+                },
+                "Tất cả"
+            }
+            button {
+                class: if active_phase == PhaseFilter::Phase1 { "seg-btn active" } else { "seg-btn" },
+                onclick: move |_| {
+                    phase_filter.set(PhaseFilter::Phase1);
+                    planned_selected.set(None);
+                },
+                "Giai đoạn 1"
+            }
+            button {
+                class: if active_phase == PhaseFilter::Phase2 { "seg-btn active" } else { "seg-btn" },
+                onclick: move |_| {
+                    phase_filter.set(PhaseFilter::Phase2);
+                    planned_selected.set(None);
+                },
+                "Giai đoạn 2"
+            }
+        }
+
+        // ====================================================================
+        // TKB tuần dự kiến: chỉ hiện các môn thuộc giai đoạn đang lọc
+        // ====================================================================
+        if !planned_entries_all.is_empty() {
             div { class: "row", style: "padding: 0 4px;",
-                span { class: "section-label", style: "padding: 0;", "TKB tuần dự kiến" }
+                span { class: "section-label", style: "padding: 0;",
+                    if active_phase == PhaseFilter::All {
+                        "TKB tuần dự kiến"
+                    } else {
+                        "TKB tuần dự kiến • {active_phase.label()}"
+                    }
+                }
                 button {
                     class: "chip",
                     style: "padding: 5px 11px; font-size: 12px;",
@@ -214,48 +286,67 @@ pub fn RegistrationView() -> Element {
                 }
             }
             if show_planned_now {
-                if planned_conflicts > 0 {
-                    div { class: "banner banner-error", style: "font-size: 12.5px;",
-                        IconAlert { size: 15 }
-                        span { "Có {planned_conflicts} buổi bị trùng lịch (ô màu đỏ) — hãy đổi lớp khác trước khi săn." }
+                if planned_entries.is_empty() {
+                    div { class: "card", style: "padding: 14px 16px; text-align: center;",
+                        div { class: "muted", style: "font-size: 13px;",
+                            "Chưa có lớp đã đăng ký hoặc đã ghim nào thuộc {active_phase.label()}."
+                        }
                     }
-                }
-                if let Some(sel) = planned_selected.read().clone() {
-                    div { class: "card", style: "background: var(--surface-2);",
-                        div { class: "row",
-                            div { style: "font-weight: 600; font-size: 15px;", "{sel.session.subject_name}" }
-                            button {
-                                class: "chip",
-                                style: "padding: 4px 10px; font-size: 12px;",
-                                onclick: move |_| planned_selected.set(None),
-                                "Đóng"
+                } else {
+                    if planned_conflicts > 0 {
+                        div { class: "banner banner-error", style: "font-size: 12.5px;",
+                            IconAlert { size: 15 }
+                            span { "Có {planned_conflicts} buổi bị trùng lịch (ô màu đỏ) — hãy đổi lớp khác trước khi săn." }
+                        }
+                    }
+                    if let Some(sel) = planned_selected.read().clone() {
+                        div { class: "card", style: "background: var(--surface-2);",
+                            div { class: "row",
+                                div { style: "font-weight: 600; font-size: 15px;", "{sel.session.subject_name}" }
+                                button {
+                                    class: "chip",
+                                    style: "padding: 4px 10px; font-size: 12px;",
+                                    onclick: move |_| planned_selected.set(None),
+                                    "Đóng"
+                                }
+                            }
+                            div { class: "muted", style: "margin-top: 6px;",
+                                if sel.kind == GridKind::Pinned { "Đã ghim • " } else { "Đã đăng ký • " }
+                                "{session_phase(&sel.session, planned_split).label()} • "
+                                "{day_of_week_label(sel.session.day_of_week)} • Tiết {sel.session.start_period}–{sel.session.end_period} ({sel.session.start_time} – {sel.session.end_time})"
+                            }
+                            div { class: "muted", style: "margin-top: 2px;",
+                                "Phòng {sel.session.room} • Lớp {sel.session.class_code} • Tuần {sel.session.from_week}–{sel.session.to_week}"
+                            }
+                            if !sel.session.lecturer.is_empty() {
+                                div { class: "muted", style: "margin-top: 2px;", "Giảng viên: {sel.session.lecturer}" }
                             }
                         }
-                        div { class: "muted", style: "margin-top: 6px;",
-                            if sel.kind == GridKind::Pinned { "Đã ghim • " } else { "Đã đăng ký • " }
-                            "{session_phase(&sel.session, planned_split).label()} • "
-                            "{day_of_week_label(sel.session.day_of_week)} • Tiết {sel.session.start_period}–{sel.session.end_period} ({sel.session.start_time} – {sel.session.end_time})"
+                    }
+                    WeekGrid {
+                        entries: planned_entries.clone(),
+                        highlight_day: None,
+                        split_week: planned_split,
+                        on_select: move |e: GridEntry| planned_selected.set(Some(e)),
+                    }
+                    div { class: "grid-legend",
+                        if active_phase != PhaseFilter::Phase2 {
+                            span { span { class: "sw ph-1" } "Giai đoạn 1 (tuần 1–{planned_split})" }
                         }
-                        div { class: "muted", style: "margin-top: 2px;",
-                            "Phòng {sel.session.room} • Lớp {sel.session.class_code} • Tuần {sel.session.from_week}–{sel.session.to_week}"
+                        if active_phase != PhaseFilter::Phase1 {
+                            span { span { class: "sw ph-2" } "Giai đoạn 2 (từ tuần {planned_split + 1})" }
                         }
-                        if !sel.session.lecturer.is_empty() {
-                            div { class: "muted", style: "margin-top: 2px;", "Giảng viên: {sel.session.lecturer}" }
+                        if active_phase == PhaseFilter::All {
+                            span { span { class: "sw ph-all" } "Cả kỳ" }
+                        }
+                        span { span { class: "sw pinned" } "Đã ghim" }
+                        span { span { class: "sw conflict" } "Trùng lịch" }
+                    }
+                    if hidden_other_phase_count > 0 {
+                        div { class: "muted", style: "font-size: 11.5px; padding: 0 2px;",
+                            "Đang chỉ hiện {active_phase.label()} (đã ẩn {hidden_other_phase_count} buổi giai đoạn khác)."
                         }
                     }
-                }
-                WeekGrid {
-                    entries: planned_entries.clone(),
-                    highlight_day: None,
-                    split_week: planned_split,
-                    on_select: move |e: GridEntry| planned_selected.set(Some(e)),
-                }
-                div { class: "grid-legend",
-                    span { span { class: "sw ph-1" } "Giai đoạn 1" }
-                    span { span { class: "sw ph-2" } "Giai đoạn 2" }
-                    span { span { class: "sw ph-all" } "Cả kỳ" }
-                    span { span { class: "sw pinned" } "Đã ghim" }
-                    span { span { class: "sw conflict" } "Trùng lịch" }
                 }
             }
         }
@@ -358,7 +449,9 @@ pub fn RegistrationView() -> Element {
                                     RegFilter::Selected => cls.is_selected,
                                     RegFilter::Available => !cls.is_full && !cls.is_selected,
                                 };
-                                matches_query && matches_filter
+                                let cls_phase = class_phase(cls, planned_split);
+                                let matches_phase = active_phase.matches(cls_phase);
+                                matches_query && matches_filter && matches_phase
                             })
                             .collect();
 
@@ -389,6 +482,12 @@ pub fn RegistrationView() -> Element {
                                             let is_selected = cls.is_selected;
                                             let is_full = cls.is_full;
                                             let is_pinned = pinned_list.iter().any(|p| p.class.id == cls_id);
+                                            let cls_phase = class_phase(cls, planned_split);
+                                            let phase_pill_cls = match cls_phase {
+                                                StudyPhase::Phase1 => "pill pill-blue",
+                                                StudyPhase::Phase2 => "pill pill-purple",
+                                                StudyPhase::FullSemester => "pill pill-gray",
+                                            };
                                             let label_code = if !cls.display_code.is_empty() {
                                                 &cls.display_code
                                             } else {
@@ -405,6 +504,9 @@ pub fn RegistrationView() -> Element {
                                                                 "{label_code}"
                                                             }
                                                             div { class: "row-wrap", style: "margin-top: 6px;",
+                                                                span { class: "{phase_pill_cls}",
+                                                                    "{cls_phase.label()}"
+                                                                }
                                                                 if is_selected {
                                                                     span { class: "pill pill-green", "Đã đăng ký" }
                                                                 } else if is_full {

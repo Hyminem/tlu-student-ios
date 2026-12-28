@@ -5,11 +5,10 @@ use dioxus::prelude::*;
 use tlu_core::{
     academic_week_for_date, backoff_delay_ms, build_upcoming_reminders, client::flatten_semesters,
     is_retryable_error, pick_main_exam_period, pick_main_register_period,
-    request_ios_notification_permission, schedule_test_notification_in_5s, storage,
-    sync_ios_notifications, today_vn, CourseHour, EducationProgramProgress, EnrolledCourse,
-    ExamPeriod, ExamRoom, PinnedCourse, RegistrationClass, RegistrationPeriodData, SavedSession,
-    ScheduledReminder, Semester, StudentMark, StudentUser, TluClient, TluError, TuitionSummary,
-    DEFAULT_TLU_BASE_URL,
+    request_ios_notification_permission, storage, sync_ios_notifications, today_vn, CourseHour,
+    EducationProgramProgress, EnrolledCourse, ExamPeriod, ExamRoom, PinnedCourse,
+    RegistrationClass, RegistrationPeriodData, SavedSession, ScheduledReminder, Semester,
+    StudentMark, StudentUser, TluClient, TluError, TuitionSummary, DEFAULT_TLU_BASE_URL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +84,7 @@ pub struct AppState {
     pub notifications_enabled: Signal<bool>,
     pub scheduled_reminders: Signal<Vec<ScheduledReminder>>,
     pub show_notifications_panel: Signal<bool>,
+    pub show_legal_sheet: Signal<bool>,
 
     pub loading: Signal<bool>,
     pub dark_mode: Signal<bool>,
@@ -143,6 +143,7 @@ impl AppState {
             notifications_enabled: use_signal(|| true),
             scheduled_reminders: use_signal(Vec::new),
             show_notifications_panel: use_signal(|| false),
+            show_legal_sheet: use_signal(|| false),
             loading: use_signal(|| false),
             dark_mode: use_signal(|| true),
             error_banner: use_signal(|| None),
@@ -254,10 +255,16 @@ impl AppState {
         }
     }
 
-    pub fn send_test_notification(mut self) {
-        schedule_test_notification_in_5s();
-        self.toast_message
-            .set(Some("Đã hẹn thông báo thử — sẽ hiện sau 5 giây!".to_string()));
+    pub fn delete_all_data_and_logout(mut self) {
+        let _ = storage::clear_all_local_data();
+        sync_ios_notifications(&[]);
+        self.pinned_courses.set(Vec::new());
+        self.reg_cache_label.set(None);
+        self.reg_from_offline_cache.set(false);
+        self.scheduled_reminders.set(Vec::new());
+        self.show_notifications_panel.set(false);
+        self.show_legal_sheet.set(false);
+        self.logout();
     }
 
     pub fn logout(mut self) {
@@ -277,6 +284,7 @@ impl AppState {
         self.registration.set(None);
         self.hunt_status.set(None);
         self.hunt_logs.set(Vec::new());
+        self.show_notifications_panel.set(false);
         self.error_banner.set(None);
         self.toast_message.set(None);
     }
@@ -597,7 +605,7 @@ impl AppState {
                     Err(TluError::SessionExpired) => {
                         any_error_to_retry = true;
                         only_full_errors = false;
-                        self.push_hunt_log("Phiên hết hạn (401) — đang tự gia hạn...");
+                        self.push_hunt_log("Phiên đăng nhập hết hạn — đang tự làm mới...");
                         if !self.try_silent_reauth().await {
                             self.push_hunt_log("Không thể tự gia hạn phiên. Hãy đăng nhập lại.");
                             self.hunt_running.set(false);

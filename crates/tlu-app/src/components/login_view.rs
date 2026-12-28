@@ -35,7 +35,7 @@ pub fn LoginView() -> Element {
                 }
                 h1 { class: "login-title", "TLU Student" }
                 p { class: "muted", style: "margin: 0; font-size: 14px;",
-                    "Trợ lý học tập cá nhân • ĐH Thủy Lợi"
+                    "Cổng học tập sinh viên • ĐH Thủy Lợi"
                 }
             }
 
@@ -51,7 +51,7 @@ pub fn LoginView() -> Element {
                     input {
                         class: "input",
                         r#type: "text",
-                        placeholder: "VD: 2454084153",
+                        placeholder: "Nhập mã sinh viên",
                         value: "{username}",
                         oninput: move |e| username.set(e.value()),
                     }
@@ -104,8 +104,15 @@ pub fn LoginView() -> Element {
                 }
             }
 
-            p { class: "muted", style: "text-align: center; font-size: 12px; margin: 0;",
-                "Kết nối trực tiếp tới sinhvien1.tlu.edu.vn từ iPhone của bạn."
+            div { style: "text-align: center; display: flex; flex-direction: column; gap: 6px;",
+                p { class: "muted", style: "font-size: 12px; margin: 0; line-height: 1.45;",
+                    "Ứng dụng độc lập hỗ trợ sinh viên, kết nối trực tiếp từ iPhone tới sinhvien1.tlu.edu.vn."
+                }
+                button {
+                    style: "border: none; background: transparent; color: var(--accent); font-size: 12.5px; font-weight: 500; cursor: pointer; padding: 4px;",
+                    onclick: move |_| state.show_legal_sheet.set(true),
+                    "Chính sách quyền riêng tư & Giới thiệu"
+                }
             }
         }
     }

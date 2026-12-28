@@ -340,3 +340,62 @@ pub fn session_phase(session: &ScheduleSession, split_week: u8) -> StudyPhase {
         StudyPhase::FullSemester
     }
 }
+
+/// Compute the giai đoạn 1 / giai đoạn 2 split week across all open classes in a registration period.
+pub fn registration_split_week(
+    data: Option<&crate::models::RegistrationPeriodData>,
+    pinned: &[RegistrationClass],
+    fallback_max_week: u8,
+) -> u8 {
+    let reg_max = data
+        .map(|d| {
+            d.subjects
+                .iter()
+                .flat_map(|s| s.classes.iter())
+                .flat_map(|c| c.timetables.iter())
+                .map(|t| t.to_week)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    let pin_max = pinned
+        .iter()
+        .flat_map(|c| c.timetables.iter())
+        .map(|t| t.to_week)
+        .max()
+        .unwrap_or(0);
+    let max_w = reg_max.max(pin_max).max(fallback_max_week);
+    if max_w < 2 {
+        8
+    } else {
+        max_w.div_ceil(2)
+    }
+}
+
+/// Classify a registration class section into Phase 1, Phase 2, or FullSemester.
+pub fn class_phase(class: &RegistrationClass, split_week: u8) -> StudyPhase {
+    if split_week == 0 || class.timetables.is_empty() {
+        return StudyPhase::FullSemester;
+    }
+    let mut has_phase1 = false;
+    let mut has_phase2 = false;
+    for slot in &class.timetables {
+        if slot.from_week == 0 && slot.to_week == 0 {
+            return StudyPhase::FullSemester;
+        }
+        let from = slot.from_week.max(1);
+        let to = if slot.to_week == 0 { u8::MAX } else { slot.to_week };
+        if to <= split_week {
+            has_phase1 = true;
+        } else if from > split_week {
+            has_phase2 = true;
+        } else {
+            return StudyPhase::FullSemester;
+        }
+    }
+    match (has_phase1, has_phase2) {
+        (true, false) => StudyPhase::Phase1,
+        (false, true) => StudyPhase::Phase2,
+        _ => StudyPhase::FullSemester,
+    }
+}
