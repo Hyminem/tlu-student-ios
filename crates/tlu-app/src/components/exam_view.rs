@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use tlu_core::{epoch_ms_to_vn_date, format_vn_date, today_vn};
 
+use crate::components::icons::{IconCalendar, IconClock, IconExam, IconPin};
 use crate::state::AppState;
 
 #[component]
@@ -17,50 +18,53 @@ pub fn ExamView() -> Element {
 
     rsx! {
         if !semesters.is_empty() {
-            select {
-                class: "select",
-                value: "{sem_id}",
-                onchange: move |e| {
-                    if let Ok(new_id) = e.value().parse::<i64>() {
-                        spawn(async move {
-                            state.switch_semester(new_id).await;
-                        });
-                    }
-                },
-                for sem in &semesters {
-                    option {
-                        key: "{sem.id}",
-                        value: "{sem.id}",
-                        selected: sem.id == sem_id,
-                        "{sem.semester_name}"
+            div { class: "select-wrap",
+                select {
+                    class: "select",
+                    value: "{sem_id}",
+                    onchange: move |e| {
+                        if let Ok(new_id) = e.value().parse::<i64>() {
+                            spawn(async move {
+                                state.switch_semester(new_id).await;
+                            });
+                        }
+                    },
+                    for sem in &semesters {
+                        option {
+                            key: "{sem.id}",
+                            value: "{sem.id}",
+                            selected: sem.id == sem_id,
+                            "{sem.semester_name}"
+                        }
                     }
                 }
             }
         }
 
         if !periods.is_empty() {
-            select {
-                class: "select",
-                value: "{period_id}",
-                onchange: move |e| {
-                    if let Ok(pid) = e.value().parse::<i64>() {
-                        spawn(async move {
-                            state.load_exam_rooms(pid, round).await;
-                        });
-                    }
-                },
-                for p in &periods {
-                    option {
-                        key: "{p.id}",
-                        value: "{p.id}",
-                        selected: p.id == period_id,
-                        "{p.name}"
+            div { class: "select-wrap",
+                select {
+                    class: "select",
+                    value: "{period_id}",
+                    onchange: move |e| {
+                        if let Ok(pid) = e.value().parse::<i64>() {
+                            spawn(async move {
+                                state.load_exam_rooms(pid, round).await;
+                            });
+                        }
+                    },
+                    for p in &periods {
+                        option {
+                            key: "{p.id}",
+                            value: "{p.id}",
+                            selected: p.id == period_id,
+                            "{p.name}"
+                        }
                     }
                 }
             }
         }
 
-        // Round toggle (Lần 1 / Lần 2)
         div { class: "segmented",
             button {
                 class: if round == 1 { "seg-btn active" } else { "seg-btn" },
@@ -84,10 +88,12 @@ pub fn ExamView() -> Element {
 
         if rooms.is_empty() {
             div { class: "card empty-state",
-                div { style: "font-size: 32px; margin-bottom: 8px;", "📝" }
-                div { style: "font-weight: 700; color: var(--text);", "Chưa có lịch thi" }
-                div { class: "muted", style: "margin-top: 4px;",
-                    "Không tìm thấy phòng thi cho học kỳ / đợt thi đã chọn."
+                IconExam { size: 32 }
+                div { style: "font-weight: 600; color: var(--text); font-size: 16px;",
+                    "Chưa có lịch thi"
+                }
+                div { class: "muted",
+                    "Không tìm thấy phòng thi cho học kỳ hoặc đợt thi đã chọn."
                 }
             }
         } else {
@@ -98,7 +104,7 @@ pub fn ExamView() -> Element {
                         Some(d) => {
                             let diff = (d - today).num_days();
                             if diff == 0 {
-                                ("pill pill-red", "Thi hôm nay!".to_string())
+                                ("pill pill-red", "Thi hôm nay".to_string())
                             } else if diff > 0 && diff <= 3 {
                                 ("pill pill-amber", format!("Còn {diff} ngày"))
                             } else if diff > 3 {
@@ -127,26 +133,35 @@ pub fn ExamView() -> Element {
                             div { class: "row",
                                 span { class: "{badge_cls}", "{badge_txt}" }
                                 if !exam.exam_code.is_empty() {
-                                    span { class: "pill pill-green", "SBD: {exam.exam_code}" }
+                                    span { class: "pill pill-green", "SBD {exam.exam_code}" }
                                 }
                             }
-                            div { style: "font-weight: 700; font-size: 16px; margin-top: 8px;",
+                            div { style: "font-weight: 600; font-size: 16px; margin-top: 10px; letter-spacing: -0.2px;",
                                 "{exam.subject_name}"
                             }
-                            div { class: "row-wrap", style: "margin-top: 8px;",
-                                span { class: "pill pill-gray", "📅 {date_str}" }
-                                if !exam.start_hour_string.is_empty() {
-                                    span { class: "pill pill-gray", "⏰ {exam.start_hour_string}" }
+                            div { class: "row-wrap", style: "margin-top: 10px;",
+                                span { class: "pill pill-gray",
+                                    IconCalendar { size: 12 }
+                                    "{date_str}"
                                 }
-                                span { class: "pill pill-blue", "📍 {room_display}" }
+                                if !exam.start_hour_string.is_empty() {
+                                    span { class: "pill pill-gray",
+                                        IconClock { size: 12 }
+                                        "{exam.start_hour_string}"
+                                    }
+                                }
+                                span { class: "pill pill-blue",
+                                    IconPin { size: 12 }
+                                    "{room_display}"
+                                }
                             }
                             if !exam.exam_method.is_empty() {
-                                div { class: "muted", style: "margin-top: 6px;",
+                                div { class: "muted", style: "margin-top: 8px; font-size: 12.5px;",
                                     "Hình thức: {exam.exam_method}"
                                 }
                             }
                             if !exam.notes.is_empty() {
-                                div { class: "muted", style: "margin-top: 2px; color: var(--amber);",
+                                div { style: "margin-top: 4px; font-size: 12.5px; color: var(--amber);",
                                     "Lưu ý: {exam.notes}"
                                 }
                             }

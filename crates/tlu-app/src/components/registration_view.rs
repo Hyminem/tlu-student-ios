@@ -4,6 +4,7 @@ use tlu_core::{
     RegistrationClass, ScheduleConflict,
 };
 
+use crate::components::icons::{GeminiSparkle, IconAlert, IconRegister, IconSearch};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,23 +26,18 @@ pub fn RegistrationView() -> Element {
     let enrolled_courses = state.courses.read().clone();
     let loading = *state.loading.read();
 
-    // Collect all registration periods across semesters
     let all_periods: Vec<(i64, String)> = semesters
         .iter()
         .flat_map(|s| {
-            s.register_periods.iter().map(move |p| {
-                (
-                    p.id,
-                    format!("{} — {}", p.name, s.semester_name),
-                )
-            })
+            s.register_periods
+                .iter()
+                .map(move |p| (p.id, format!("{} — {}", p.name, s.semester_name)))
         })
         .collect();
 
     let query = search.read().trim().to_lowercase();
     let active_filter = *filter.read();
 
-    // Compute selected classes for conflict detection and credit tally
     let selected_classes: Vec<RegistrationClass> = reg_data
         .as_ref()
         .map(|d| {
@@ -58,13 +54,15 @@ pub fn RegistrationView() -> Element {
     let total_selected_credits: u32 = selected_classes.iter().map(|c| c.credits as u32).sum();
 
     rsx! {
-        // Summary card
         div { class: "card",
             div { class: "row",
                 div {
-                    div { style: "font-weight: 700; font-size: 15px;", "Đăng ký học phần" }
-                    div { class: "muted",
-                        "Tự động kiểm tra trùng lịch theo thứ, tiết & tuần học"
+                    div { class: "row-start",
+                        GeminiSparkle { size: 16 }
+                        span { style: "font-weight: 600; font-size: 15px;", "Đăng ký học phần" }
+                    }
+                    div { class: "muted", style: "margin-top: 3px; font-size: 12.5px;",
+                        "Tự động cảnh báo trùng thứ, tiết & tuần học"
                     }
                 }
                 span { class: "pill pill-blue",
@@ -73,39 +71,44 @@ pub fn RegistrationView() -> Element {
             }
         }
 
-        // Registration period selector
         if !all_periods.is_empty() {
-            select {
-                class: "select",
-                value: "{selected_period_id}",
-                onchange: move |e| {
-                    if let Ok(pid) = e.value().parse::<i64>() {
-                        spawn(async move {
-                            state.load_registration_for_period(pid).await;
-                        });
-                    }
-                },
-                for (pid, label) in &all_periods {
-                    option {
-                        key: "{pid}",
-                        value: "{pid}",
-                        selected: *pid == selected_period_id,
-                        "{label}"
+            div { class: "select-wrap",
+                select {
+                    class: "select",
+                    value: "{selected_period_id}",
+                    onchange: move |e| {
+                        if let Ok(pid) = e.value().parse::<i64>() {
+                            spawn(async move {
+                                state.load_registration_for_period(pid).await;
+                            });
+                        }
+                    },
+                    for (pid, label) in &all_periods {
+                        option {
+                            key: "{pid}",
+                            value: "{pid}",
+                            selected: *pid == selected_period_id,
+                            "{label}"
+                        }
                     }
                 }
             }
         }
 
-        // Search input
-        input {
-            class: "input",
-            r#type: "search",
-            placeholder: "Tìm tên môn học hoặc mã lớp...",
-            value: "{search}",
-            oninput: move |e| search.set(e.value()),
+        // Gemini Prompt-bar style Search
+        div { class: "gm-search-bar",
+            span { style: "color: var(--text-muted); display: inline-flex;",
+                IconSearch { size: 18 }
+            }
+            input {
+                class: "gm-search-input",
+                r#type: "search",
+                placeholder: "Tìm tên môn học hoặc mã lớp...",
+                value: "{search}",
+                oninput: move |e| search.set(e.value()),
+            }
         }
 
-        // Filter chips
         div { class: "chip-scroll",
             button {
                 class: if active_filter == RegFilter::All { "chip active" } else { "chip" },
@@ -115,7 +118,7 @@ pub fn RegistrationView() -> Element {
             button {
                 class: if active_filter == RegFilter::Selected { "chip active" } else { "chip" },
                 onclick: move |_| filter.set(RegFilter::Selected),
-                "Đã đăng ký ({selected_classes.len()})"
+                "Đã chọn ({selected_classes.len()})"
             }
             button {
                 class: if active_filter == RegFilter::Available { "chip active" } else { "chip" },
@@ -127,12 +130,12 @@ pub fn RegistrationView() -> Element {
         match reg_data {
             None => rsx! {
                 div { class: "card empty-state",
-                    div { style: "font-size: 32px; margin-bottom: 8px;", "📋" }
-                    div { style: "font-weight: 700; color: var(--text);",
-                        "Hiện chưa có đợt đăng ký môn đang mở"
+                    IconRegister { size: 32 }
+                    div { style: "font-weight: 600; color: var(--text); font-size: 16px;",
+                        "Chưa có đợt đăng ký đang mở"
                     }
-                    div { class: "muted", style: "margin-top: 4px;",
-                        "Chọn đợt đăng ký khác ở danh sách trên hoặc nhấn Làm mới khi trường mở cổng."
+                    div { class: "muted",
+                        "Chọn đợt đăng ký khác ở danh sách trên hoặc nhấn Tải lại khi cổng mở."
                     }
                 }
             },
@@ -161,8 +164,8 @@ pub fn RegistrationView() -> Element {
                         } else {
                             rsx! {
                                 div { key: "{subject.subject_name}", class: "card",
-                                    div { class: "row", style: "margin-bottom: 10px;",
-                                        div { style: "font-weight: 800; font-size: 15px;",
+                                    div { class: "row",
+                                        div { style: "font-weight: 600; font-size: 15.5px; letter-spacing: -0.2px;",
                                             "{subject.subject_name}"
                                         }
                                         span { class: "pill pill-gray", "{subject.credits} TC" }
@@ -190,15 +193,15 @@ pub fn RegistrationView() -> Element {
                                             rsx! {
                                                 div {
                                                     key: "{cls.id}",
-                                                    style: "border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px;",
+                                                    class: "divider-item",
                                                     div { class: "row",
-                                                        div {
-                                                            div { style: "font-weight: 700; font-size: 14px;",
+                                                        div { style: "min-width: 0; flex: 1;",
+                                                            div { style: "font-weight: 600; font-size: 14px;",
                                                                 "{label_code}"
                                                             }
-                                                            div { class: "row-wrap", style: "margin-top: 4px;",
+                                                            div { class: "row-wrap", style: "margin-top: 6px;",
                                                                 if is_selected {
-                                                                    span { class: "pill pill-green", "✓ Đã đăng ký" }
+                                                                    span { class: "pill pill-green", "Đã đăng ký" }
                                                                 } else if is_full {
                                                                     span { class: "pill pill-red", "Đầy lớp" }
                                                                 } else {
@@ -210,7 +213,10 @@ pub fn RegistrationView() -> Element {
                                                                     "{cls.number_student}/{cls.max_student} SV"
                                                                 }
                                                                 if has_conflict && !is_selected {
-                                                                    span { class: "pill pill-red", "⚠ Trùng lịch" }
+                                                                    span { class: "pill pill-red",
+                                                                        IconAlert { size: 12 }
+                                                                        "Trùng lịch"
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -224,7 +230,7 @@ pub fn RegistrationView() -> Element {
                                                                         state.toggle_register_class(cls_id, true).await;
                                                                     });
                                                                 },
-                                                                "Hủy lớp"
+                                                                "Hủy"
                                                             }
                                                         } else {
                                                             button {
@@ -240,24 +246,28 @@ pub fn RegistrationView() -> Element {
                                                         }
                                                     }
 
-                                                    // Timetable slots for this class
                                                     for slot in &cls.timetables {
-                                                        div { class: "muted", style: "margin-top: 5px; font-size: 12px;",
-                                                            "• {day_of_week_label(slot.day_of_week)}, Tiết {slot.start_hour}–{slot.end_hour} (Tuần {slot.from_week}–{slot.to_week}) • {slot.full_room()}"
+                                                        div { class: "muted", style: "margin-top: 6px; font-size: 12.5px;",
+                                                            "{day_of_week_label(slot.day_of_week)} • Tiết {slot.start_hour}–{slot.end_hour} (Tuần {slot.from_week}–{slot.to_week}) • {slot.full_room()}"
                                                             if !slot.teacher_name.is_empty() {
                                                                 " • {slot.teacher_name}"
                                                             }
                                                         }
                                                     }
 
-                                                    // Automatic conflict warning details
                                                     if has_conflict && !is_selected {
                                                         div { class: "conflict-box",
                                                             if conflicts.is_empty() {
-                                                                div { "⚠ Cảnh báo từ hệ thống TLU: Lớp này trùng lịch với môn đã chọn." }
+                                                                div { class: "row-start",
+                                                                    IconAlert { size: 14 }
+                                                                    span { "Hệ thống TLU báo trùng lịch với môn đã chọn." }
+                                                                }
                                                             } else {
                                                                 for cf in &conflicts {
-                                                                    div { "⚠ {cf.describe()}" }
+                                                                    div { class: "row-start",
+                                                                        IconAlert { size: 14 }
+                                                                        span { "{cf.describe()}" }
+                                                                    }
                                                                 }
                                                             }
                                                         }

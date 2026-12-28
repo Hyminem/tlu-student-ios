@@ -4,8 +4,13 @@ mod components;
 mod state;
 
 use components::{
-    exam_view::ExamView, grades_view::GradesView, login_view::LoginView,
-    registration_view::RegistrationView, schedule_view::ScheduleView, tab_bar::TabBar,
+    exam_view::ExamView,
+    grades_view::GradesView,
+    icons::{GeminiSparkle, IconLogout, IconMoon, IconRefresh, IconSun},
+    login_view::LoginView,
+    registration_view::RegistrationView,
+    schedule_view::ScheduleView,
+    tab_bar::TabBar,
     tuition_view::TuitionView,
 };
 use state::{AppState, AppTab};
@@ -21,7 +26,6 @@ pub fn App() -> Element {
     let state = AppState::init();
     use_context_provider(|| state);
 
-    // Auto-load portal data when a saved session is restored at startup
     use_effect(move || {
         if *state.is_authenticated.read()
             && !*state.is_demo_mode.read()
@@ -34,13 +38,25 @@ pub fn App() -> Element {
     });
 
     let is_auth = *state.is_authenticated.read();
+    let theme = if *state.dark_mode.read() {
+        "dark"
+    } else {
+        "light"
+    };
 
     rsx! {
+        // Ensure edge-to-edge safe-area support and disable unintended zoom on iPhone 13+
+        document::Meta {
+            name: "viewport",
+            content: "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover",
+        }
         style { "{STYLESHEET}" }
-        if !is_auth {
-            LoginView {}
-        } else {
-            AuthenticatedShell {}
+        div { class: "theme-root", "data-theme": "{theme}",
+            if !is_auth {
+                LoginView {}
+            } else {
+                AuthenticatedShell {}
+            }
         }
     }
 }
@@ -51,6 +67,7 @@ fn AuthenticatedShell() -> Element {
     let active_tab = *state.active_tab.read();
     let user = state.user.read().clone();
     let loading = *state.loading.read();
+    let dark = *state.dark_mode.read();
     let err = state.error_banner.read().clone();
     let toast = state.toast_message.read().clone();
 
@@ -59,7 +76,7 @@ fn AuthenticatedShell() -> Element {
         AppTab::Exams => "Lịch thi",
         AppTab::Registration => "Đăng ký môn",
         AppTab::Tuition => "Học phí",
-        AppTab::Grades => "Điểm & GPA",
+        AppTab::Grades => "Học tập",
     };
 
     let subtitle = user
@@ -69,46 +86,61 @@ fn AuthenticatedShell() -> Element {
 
     rsx! {
         div { class: "app-shell",
-            header { class: "ios-header",
-                div {
-                    h1 { class: "ios-header-title", "{title}" }
-                    div { class: "ios-header-sub", "{subtitle}" }
+            header { class: "gm-header",
+                div { class: "gm-brand-left",
+                    GeminiSparkle { size: 24 }
+                    div { class: "gm-title-wrap",
+                        h1 { class: "gm-header-title", "{title}" }
+                        div { class: "gm-header-sub", "{subtitle}" }
+                    }
                 }
                 div { class: "header-actions",
                     button {
-                        class: "icon-btn",
+                        class: "circle-btn",
+                        title: "Đổi giao diện Sáng/Tối",
+                        onclick: move |_| state.dark_mode.set(!dark),
+                        if dark {
+                            IconSun { size: 17 }
+                        } else {
+                            IconMoon { size: 17 }
+                        }
+                    }
+                    button {
+                        class: "circle-btn",
+                        title: "Tải lại dữ liệu",
                         disabled: loading,
                         onclick: move |_| {
                             spawn(async move {
                                 state.refresh_all().await;
                             });
                         },
-                        if loading { "⏳" } else { "↻ Tải lại" }
+                        IconRefresh { size: 17, spinning: loading }
                     }
                     button {
-                        class: "icon-btn",
+                        class: "circle-btn",
+                        title: "Đăng xuất",
                         onclick: move |_| state.logout(),
-                        "Thoát"
+                        IconLogout { size: 17 }
                     }
                 }
             }
 
             main { class: "app-content",
                 if let Some(msg) = err {
-                    div { class: "banner banner-error row",
+                    div { class: "banner banner-error",
                         span { "{msg}" }
                         button {
-                            style: "border: none; background: transparent; color: inherit; font-weight: 700; cursor: pointer;",
+                            style: "border: none; background: transparent; color: inherit; font-weight: 700; cursor: pointer; padding: 4px;",
                             onclick: move |_| state.error_banner.set(None),
                             "✕"
                         }
                     }
                 }
                 if let Some(msg) = toast {
-                    div { class: "banner banner-success row",
+                    div { class: "banner banner-success",
                         span { "{msg}" }
                         button {
-                            style: "border: none; background: transparent; color: inherit; font-weight: 700; cursor: pointer;",
+                            style: "border: none; background: transparent; color: inherit; font-weight: 700; cursor: pointer; padding: 4px;",
                             onclick: move |_| state.toast_message.set(None),
                             "✕"
                         }
@@ -161,7 +193,7 @@ mod tests {
             DemoTabHarness { tab: AppTab::Exams }
         });
         assert!(exam_html.contains("Lịch thi"));
-        assert!(exam_html.contains("SBD: 042"));
+        assert!(exam_html.contains("SBD 042"));
 
         let reg_html = dioxus_ssr::render_element(rsx! {
             DemoTabHarness { tab: AppTab::Registration }
@@ -179,7 +211,7 @@ mod tests {
         });
         assert!(grades_html.contains("GPA Tích lũy"));
         assert!(grades_html.contains("Tiến độ CTĐT"));
-        assert!(grades_html.contains("Cải thiện GPA"));
+        assert!(grades_html.contains("Mục tiêu GPA"));
         assert!(grades_html.contains("Cấu trúc dữ liệu và giải thuật"));
     }
 

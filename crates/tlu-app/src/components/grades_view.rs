@@ -6,6 +6,7 @@ use tlu_core::{
     RetakePlan,
 };
 
+use crate::components::icons::{GeminiSparkle, IconGrades, IconSearch};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +47,7 @@ pub fn GradesView() -> Element {
             button {
                 class: if active == GradesSubTab::GoalPlanner { "seg-btn active" } else { "seg-btn" },
                 onclick: move |_| sub_tab.set(GradesSubTab::GoalPlanner),
-                "Cải thiện GPA"
+                "Mục tiêu GPA"
             }
         }
 
@@ -61,7 +62,7 @@ pub fn GradesView() -> Element {
 #[component]
 pub fn MarksSection() -> Element {
     let state = use_context::<AppState>();
-    let mut selected_sem_id = use_signal(|| 0i64); // 0 = all semesters
+    let mut selected_sem_id = use_signal(|| 0i64);
     let mut search = use_signal(String::new);
 
     let marks = state.grades.read().clone();
@@ -80,30 +81,31 @@ pub fn MarksSection() -> Element {
         })
         .collect();
 
-    // TLU 5-tier scale: A=4, B=3, C=2, D=1, F=0
     let labels = ["A", "B", "C", "D", "F"];
 
     rsx! {
-        div { class: "hero-card",
+        div { class: "gm-hero",
             div { class: "row",
                 div {
-                    div { class: "hero-label", "GPA Tích lũy (Thang A-B-C-D-F: 4-3-2-1-0)" }
-                    div { class: "hero-value", "{gpa.gpa_4:.2}" }
+                    div { class: "gm-hero-eyebrow",
+                        GeminiSparkle { size: 15 }
+                        "GPA Tích lũy (A=4 • B=3 • C=2 • D=1 • F=0)"
+                    }
+                    div { class: "gm-hero-value", "{gpa.gpa_4:.2}" }
                 }
-                span {
-                    style: "background: rgba(255,255,255,0.2); padding: 6px 12px; border-radius: 999px; font-weight: 700; font-size: 13px;",
-                    "Xếp loại: {gpa.standing}"
+                span { class: "pill pill-blue", style: "padding: 6px 12px; font-size: 13px;",
+                    "{gpa.standing}"
                 }
             }
 
-            div { class: "hero-grid",
-                div { class: "hero-metric",
-                    div { class: "hero-metric-label", "GPA Hệ 10" }
-                    div { class: "hero-metric-value", "{gpa.gpa_10:.2}" }
+            div { class: "gm-hero-stats",
+                div {
+                    div { class: "gm-stat-label", "GPA Hệ 10" }
+                    div { class: "gm-stat-value", "{gpa.gpa_10:.2}" }
                 }
-                div { class: "hero-metric",
-                    div { class: "hero-metric-label", "Tín chỉ đạt / tính GPA" }
-                    div { class: "hero-metric-value",
+                div {
+                    div { class: "gm-stat-label", "Tín chỉ đạt / tính GPA" }
+                    div { class: "gm-stat-value",
                         "{gpa.total_passed_credits} / {gpa.total_counted_credits} TC"
                     }
                 }
@@ -111,8 +113,8 @@ pub fn MarksSection() -> Element {
         }
 
         div { class: "card",
-            div { style: "font-weight: 700; font-size: 13px; margin-bottom: 8px;",
-                "Phân bố điểm chữ (A=4 • B=3 • C=2 • D=1 • F=0)"
+            div { style: "font-weight: 600; font-size: 13px; color: var(--text-2); margin-bottom: 10px;",
+                "Phân bố điểm chữ"
             }
             div { class: "row-wrap",
                 for (idx, lbl) in labels.iter().enumerate() {
@@ -148,18 +150,23 @@ pub fn MarksSection() -> Element {
             }
         }
 
-        input {
-            class: "input",
-            r#type: "search",
-            placeholder: "Tìm môn học theo tên hoặc mã...",
-            value: "{search}",
-            oninput: move |e| search.set(e.value()),
+        div { class: "gm-search-bar",
+            span { style: "color: var(--text-muted); display: inline-flex;",
+                IconSearch { size: 18 }
+            }
+            input {
+                class: "gm-search-input",
+                r#type: "search",
+                placeholder: "Tìm môn học theo tên hoặc mã...",
+                value: "{search}",
+                oninput: move |e| search.set(e.value()),
+            }
         }
 
         if filtered_marks.is_empty() {
             div { class: "card empty-state",
-                div { style: "font-size: 32px; margin-bottom: 8px;", "🎓" }
-                div { style: "font-weight: 700; color: var(--text);", "Chưa có dữ liệu điểm" }
+                IconGrades { size: 32 }
+                div { style: "font-weight: 600; color: var(--text);", "Chưa có dữ liệu điểm" }
             }
         } else {
             for m in filtered_marks {
@@ -167,9 +174,11 @@ pub fn MarksSection() -> Element {
                     key: "{m.semester_id}-{m.subject_code}-{m.study_time}",
                     class: "card",
                     div { class: "row",
-                        div { style: "flex: 1;",
-                            div { style: "font-weight: 700; font-size: 15px;", "{m.subject_name}" }
-                            div { class: "muted", style: "margin-top: 2px;",
+                        div { style: "flex: 1; min-width: 0;",
+                            div { style: "font-weight: 600; font-size: 15px; letter-spacing: -0.2px;",
+                                "{m.subject_name}"
+                            }
+                            div { class: "muted", style: "margin-top: 3px; font-size: 12.5px;",
                                 "{m.subject_code} • {m.credits} TC"
                                 if !m.semester_name.is_empty() {
                                     " • {m.semester_name}"
@@ -178,20 +187,20 @@ pub fn MarksSection() -> Element {
                         }
                         span {
                             class: "{grade_pill_class(&m.char_mark)}",
-                            style: "font-size: 14px; padding: 5px 11px;",
+                            style: "font-size: 14px; padding: 5px 12px;",
                             if m.char_mark.is_empty() { "—" } else { "{m.char_mark}" }
                         }
                     }
 
-                    div { class: "row-wrap", style: "margin-top: 8px;",
+                    div { class: "row-wrap", style: "margin-top: 10px;",
                         if let Some(qt) = m.mark_qt {
-                            span { class: "pill pill-gray", "QT: {qt:.1}" }
+                            span { class: "pill pill-gray", "QT {qt:.1}" }
                         }
                         if let Some(thi) = m.mark_thi {
-                            span { class: "pill pill-gray", "Thi: {thi:.1}" }
+                            span { class: "pill pill-gray", "Thi {thi:.1}" }
                         }
                         if let Some(tk) = m.mark {
-                            span { class: "pill pill-blue", "Tổng kết: {tk:.1}" }
+                            span { class: "pill pill-blue", "TK {tk:.1}" }
                         }
                         if !m.is_calculate_mark {
                             span { class: "pill pill-gray", "Không tính GPA" }
@@ -212,12 +221,12 @@ pub fn EducationProgramSection() -> Element {
     match program {
         None => rsx! {
             div { class: "card empty-state",
-                div { style: "font-size: 32px; margin-bottom: 8px;", "📚" }
-                div { style: "font-weight: 700; color: var(--text);",
+                IconGrades { size: 32 }
+                div { style: "font-weight: 600; color: var(--text); font-size: 16px;",
                     "Chưa có dữ liệu chương trình đào tạo"
                 }
-                div { class: "muted", style: "margin-top: 4px;",
-                    "Nhấn nút Tải lại ở góc phải để đồng bộ CTĐT từ sinhvien1.tlu.edu.vn."
+                div { class: "muted",
+                    "Nhấn nút tải lại ở góc trên để đồng bộ CTĐT từ sinhvien1.tlu.edu.vn."
                 }
             }
         },
@@ -227,36 +236,36 @@ pub fn EducationProgramSection() -> Element {
             let info = &prog.program_info;
 
             rsx! {
-                div { class: "hero-card",
+                div { class: "gm-hero",
                     div { class: "row",
                         div {
-                            div { class: "hero-label", "Hoàn thành chương trình đào tạo" }
-                            div { class: "hero-value", "{pct:.1}%" }
+                            div { class: "gm-hero-eyebrow",
+                                GeminiSparkle { size: 15 }
+                                "Hoàn thành chương trình đào tạo"
+                            }
+                            div { class: "gm-hero-value", "{pct:.1}%" }
                         }
                         if !info.class_code.is_empty() {
-                            span {
-                                style: "background: rgba(255,255,255,0.2); padding: 6px 12px; border-radius: 999px; font-weight: 700; font-size: 12px;",
-                                "{info.class_code}"
-                            }
+                            span { class: "pill pill-blue", "{info.class_code}" }
                         }
                     }
 
                     if !info.program_name.is_empty() {
-                        div { style: "font-size: 13px; opacity: 0.92; margin-bottom: 10px;",
+                        div { class: "muted", style: "margin-bottom: 12px; color: var(--text-2);",
                             "{info.program_name}"
                         }
                     }
 
-                    div { class: "hero-grid",
-                        div { class: "hero-metric",
-                            div { class: "hero-metric-label", "Tín chỉ đã tích lũy" }
-                            div { class: "hero-metric-value",
+                    div { class: "gm-hero-stats",
+                        div {
+                            div { class: "gm-stat-label", "Tín chỉ đã tích lũy" }
+                            div { class: "gm-stat-value",
                                 "{prog.total_passed_credits} / {prog.total_required_credits} TC"
                             }
                         }
-                        div { class: "hero-metric",
-                            div { class: "hero-metric-label", "Còn lại (Tính GPA)" }
-                            div { class: "hero-metric-value",
+                        div {
+                            div { class: "gm-stat-label", "Còn lại (Tính GPA)" }
+                            div { class: "gm-stat-value",
                                 "{prog.remaining_credits} TC ({prog.remaining_gpa_credits} GPA)"
                             }
                         }
@@ -265,8 +274,8 @@ pub fn EducationProgramSection() -> Element {
                     div { class: "progress-track",
                         div { class: "progress-fill", style: "width: {pct:.1}%;" }
                     }
-                    div { style: "font-size: 12px; opacity: 0.9; margin-top: 6px; display: flex; justify-content: space-between;",
-                        span { "Đã hoàn thành: {prog.completed_subjects_count} môn" }
+                    div { class: "row", style: "margin-top: 8px; font-size: 12px; color: var(--text-muted);",
+                        span { "Đã đạt: {prog.completed_subjects_count} môn" }
                         span { "Chưa hoàn thành: {prog.incomplete_subjects_count} môn" }
                     }
                 }
@@ -280,7 +289,7 @@ pub fn EducationProgramSection() -> Element {
                     button {
                         class: if show_only_todo { "chip active" } else { "chip" },
                         onclick: move |_| only_incomplete.set(true),
-                        "Chỉ xem môn chưa học ({prog.incomplete_subjects_count})"
+                        "Môn chưa hoàn thành ({prog.incomplete_subjects_count})"
                     }
                 }
 
@@ -320,26 +329,26 @@ fn EducationBlockCard(block: EducationBlock, only_incomplete: bool) -> Element {
                 style: "cursor: pointer;",
                 onclick: move |_| expanded.set(!is_open),
                 div { style: "flex: 1;",
-                    div { style: "font-weight: 700; font-size: 15px;", "{block.display_name}" }
-                    div { class: "row-wrap", style: "margin-top: 4px;",
+                    div { style: "font-weight: 600; font-size: 15px;", "{block.display_name}" }
+                    div { class: "row-wrap", style: "margin-top: 6px;",
                         span {
                             class: if block.is_complete { "pill pill-green" } else { "pill pill-blue" },
                             "{block.passed_credits}/{block.total_credits} TC ({pct:.0}%)"
                         }
                         if block.is_complete {
-                            span { class: "pill pill-green", "✓ Hoàn thành" }
+                            span { class: "pill pill-green", "Hoàn thành" }
                         }
                         if block.is_excluded_from_gpa {
-                            span { class: "pill pill-gray", "Điều kiện / Không tính GPA" }
+                            span { class: "pill pill-gray", "Điều kiện" }
                         }
                     }
                 }
-                span { class: "muted", style: "font-weight: 700;",
+                span { class: "muted", style: "font-weight: 700; font-size: 14px;",
                     if is_open { "▾" } else { "▸" }
                 }
             }
 
-            div { class: "progress-track-light",
+            div { class: "progress-track",
                 div {
                     class: if block.is_complete { "progress-fill-green" } else { "progress-fill-accent" },
                     style: "width: {pct:.1}%;",
@@ -350,14 +359,14 @@ fn EducationBlockCard(block: EducationBlock, only_incomplete: bool) -> Element {
                 for subj in visible_subjects {
                     div {
                         key: "{subj.id}-{subj.subject_code}",
-                        style: "border-top: 1px solid var(--border); margin-top: 9px; padding-top: 9px;",
+                        class: "divider-item",
                         div { class: "row",
-                            div { style: "flex: 1;",
-                                div { style: "font-weight: 600; font-size: 14px;",
+                            div { style: "flex: 1; min-width: 0;",
+                                div { style: "font-weight: 500; font-size: 14px;",
                                     if subj.passed { "✓ " } else { "○ " }
                                     "{subj.subject_name}"
                                 }
-                                div { class: "muted", style: "font-size: 12px;",
+                                div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
                                     "{subj.subject_code} • {subj.credits} TC"
                                 }
                             }
@@ -374,7 +383,7 @@ fn EducationBlockCard(block: EducationBlock, only_incomplete: bool) -> Element {
                 }
 
                 for child in &block.children {
-                    div { style: "margin-top: 10px;",
+                    div { style: "margin-top: 12px;",
                         EducationBlockCard {
                             key: "child-{child.id}-{child.display_name}",
                             block: child.clone(),
@@ -439,55 +448,58 @@ pub fn GpaImprovementSection() -> Element {
     let plan_a = analysis.plan_to_a.clone();
 
     rsx! {
-        div { class: "hero-card",
+        div { class: "gm-hero",
             div { class: "row",
                 div {
-                    div { class: "hero-label", "GPA dự kiến sau cải thiện" }
-                    div { class: "hero-value",
-                        "{sim.simulated_gpa:.2} / {target_gpa:.2}"
+                    div { class: "gm-hero-eyebrow",
+                        GeminiSparkle { size: 15 }
+                        "GPA dự kiến sau cải thiện"
+                    }
+                    div { class: "gm-hero-value",
+                        "{sim.simulated_gpa:.2}"
+                        span { style: "font-size: 18px; color: var(--text-muted); font-weight: 500;",
+                            " / {target_gpa:.2}"
+                        }
                     }
                 }
                 span {
-                    style: if sim.reaches_target {
-                        "background: rgba(74,222,128,0.28); color: #fff; padding: 6px 12px; border-radius: 999px; font-weight: 700; font-size: 12px;"
-                    } else {
-                        "background: rgba(251,191,36,0.28); color: #fff; padding: 6px 12px; border-radius: 999px; font-weight: 700; font-size: 12px;"
-                    },
+                    class: if sim.reaches_target { "pill pill-green" } else { "pill pill-amber" },
+                    style: "padding: 6px 12px;",
                     if sim.reaches_target {
-                        "✓ Đạt mục tiêu ({sim.standing})"
+                        "Đạt • {sim.standing}"
                     } else {
-                        "Còn thiếu {sim.shortfall_gpa:.2}"
+                        "Thiếu {sim.shortfall_gpa:.2}"
                     }
                 }
             }
 
-            div { class: "hero-grid",
-                div { class: "hero-metric",
-                    div { class: "hero-metric-label", "GPA hiện tại / Tối đa" }
-                    div { class: "hero-metric-value",
+            div { class: "gm-hero-stats",
+                div {
+                    div { class: "gm-stat-label", "Hiện tại → Tối đa" }
+                    div { class: "gm-stat-value",
                         "{analysis.current_gpa:.2} → {analysis.max_possible_gpa:.2}"
                     }
                 }
-                div { class: "hero-metric",
-                    div { class: "hero-metric-label", "Đang chọn học cải thiện" }
-                    div { class: "hero-metric-value",
+                div {
+                    div { class: "gm-stat-label", "Đang mô phỏng cải thiện" }
+                    div { class: "gm-stat-value",
                         "{sim.retake_subjects_count} môn • {sim.retake_credits} TC (+{sim.delta_from_baseline:.2})"
                     }
                 }
             }
         }
 
-        div { class: "card", style: "display: flex; flex-direction: column; gap: 10px;",
+        div { class: "card", style: "display: flex; flex-direction: column; gap: 12px;",
             div { class: "row",
                 div {
-                    div { style: "font-weight: 700; font-size: 15px;", "Mục tiêu GPA (Hệ 4.0)" }
-                    div { class: "muted", style: "font-size: 11px;",
-                        "Thang điểm TLU: A=4 • B=3 • C=2 • D=1 • F=0"
+                    div { style: "font-weight: 600; font-size: 15px;", "Mục tiêu GPA" }
+                    div { class: "muted", style: "font-size: 12px;",
+                        "Thang TLU: A=4 • B=3 • C=2 • D=1 • F=0"
                     }
                 }
                 input {
                     class: "input",
-                    style: "width: 96px; padding: 7px 10px; text-align: center; font-weight: 700;",
+                    style: "width: 96px; padding: 9px 10px; text-align: center; font-weight: 700;",
                     r#type: "text",
                     value: "{target_gpa_str}",
                     oninput: move |e| target_gpa_str.set(e.value()),
@@ -513,7 +525,7 @@ pub fn GpaImprovementSection() -> Element {
             }
 
             if prog_remaining_gpa > 0 {
-                div { style: "border-top: 1px solid var(--border); padding-top: 10px;",
+                div { class: "divider-item", style: "margin-top: 2px;",
                     div { class: "segmented",
                         button {
                             class: if !*include_remaining.read() { "seg-btn active" } else { "seg-btn" },
@@ -528,13 +540,14 @@ pub fn GpaImprovementSection() -> Element {
                     }
 
                     if *include_remaining.read() {
-                        div { class: "row", style: "margin-top: 8px;",
-                            span { class: "muted", "Dự kiến điểm các môn chưa học:" }
+                        div { class: "row", style: "margin-top: 10px;",
+                            span { class: "muted", "Dự kiến môn chưa học:" }
                             div { class: "row-wrap",
                                 for (lbl, val) in [("C (2)", 2.0_f64), ("B (3)", 3.0_f64), ("A (4)", 4.0_f64)] {
                                     button {
                                         key: "fut-{lbl}",
                                         class: if (future_g4 - val).abs() < 0.05 { "chip active" } else { "chip" },
+                                        style: "padding: 6px 11px; font-size: 12px;",
                                         onclick: move |_| future_grade.set(val),
                                         "{lbl}"
                                     }
@@ -542,11 +555,11 @@ pub fn GpaImprovementSection() -> Element {
                             }
                         }
                         if let Some(req_avg) = analysis.required_avg_on_remaining {
-                            div { class: "muted", style: "margin-top: 6px; font-size: 12px;",
+                            div { class: "muted", style: "margin-top: 8px; font-size: 12.5px;",
                                 if req_avg <= 4.0 {
                                     "Nếu không học cải thiện, {prog_remaining_gpa} TC còn lại cần đạt TB ≥ {req_avg:.2}/4.0."
                                 } else {
-                                    "⚠ Kể cả đạt toàn A (4.0) các môn chưa học vẫn chưa đủ — cần học cải thiện thêm!"
+                                    "Kể cả đạt toàn A (4.0) các môn chưa học vẫn chưa đủ — cần học cải thiện thêm."
                                 }
                             }
                         }
@@ -555,14 +568,16 @@ pub fn GpaImprovementSection() -> Element {
             }
         }
 
-        // Auto-suggested Retake Plans (strictly B = 3.0 and A = 4.0)
-        div { class: "card", style: "display: flex; flex-direction: column; gap: 10px;",
+        div { class: "card", style: "display: flex; flex-direction: column; gap: 12px;",
             div { class: "row",
-                div { style: "font-weight: 700; font-size: 15px;", "Gợi ý gói cải thiện tối ưu" }
+                div { class: "row-start",
+                    GeminiSparkle { size: 16 }
+                    span { style: "font-weight: 600; font-size: 15px;", "Gợi ý gói cải thiện tối ưu" }
+                }
                 if !current_overrides.is_empty() {
                     button {
-                        class: "icon-btn",
-                        style: "font-size: 12px; padding: 4px 10px;",
+                        class: "chip",
+                        style: "padding: 5px 11px; font-size: 12px;",
                         onclick: move |_| overrides.set(HashMap::new()),
                         "Đặt lại"
                     }
@@ -571,7 +586,7 @@ pub fn GpaImprovementSection() -> Element {
 
             if analysis.already_meets_target {
                 div { class: "banner banner-success",
-                    "✓ GPA dự kiến hiện tại ({analysis.baseline_projected_gpa:.2}) đã đạt mục tiêu {target_gpa:.2}, chưa cần học cải thiện thêm!"
+                    "GPA dự kiến hiện tại ({analysis.baseline_projected_gpa:.2}) đã đạt mục tiêu {target_gpa:.2}."
                 }
             } else {
                 for (plan, title) in [
@@ -581,25 +596,26 @@ pub fn GpaImprovementSection() -> Element {
                     {
                         let plan_clone = plan.clone();
                         let status_pill = if plan.reaches_target {
-                            ("pill pill-green", format!("Đạt • GPA {:.2}", plan.resulting_gpa))
+                            ("pill pill-green", format!("Đạt • {:.2}", plan.resulting_gpa))
                         } else {
                             ("pill pill-amber", format!("Tối đa {:.2}", plan.resulting_gpa))
                         };
                         rsx! {
                             div {
                                 key: "{title}",
-                                style: "border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface-secondary);",
+                                class: "divider-item",
+                                style: "margin-top: 0;",
                                 div { class: "row",
                                     div {
-                                        div { style: "font-weight: 700; font-size: 14px;", "{title}" }
-                                        div { class: "muted", style: "font-size: 12px;",
-                                            "{plan.items.len()} môn • {plan.total_retake_credits} TC cần học cải thiện"
+                                        div { style: "font-weight: 600; font-size: 14.5px;", "{title}" }
+                                        div { class: "muted", style: "font-size: 12.5px; margin-top: 2px;",
+                                            "{plan.items.len()} môn • {plan.total_retake_credits} TC cần học lại"
                                         }
                                     }
                                     span { class: "{status_pill.0}", "{status_pill.1}" }
                                 }
                                 if !plan.items.is_empty() {
-                                    div { class: "muted", style: "font-size: 12px; margin-top: 6px;",
+                                    div { class: "muted", style: "font-size: 12.5px; margin-top: 8px; color: var(--text-2);",
                                         {
                                             let summary: String = plan
                                                 .items
@@ -612,11 +628,11 @@ pub fn GpaImprovementSection() -> Element {
                                     }
                                     button {
                                         class: "btn-secondary",
-                                        style: "margin-top: 8px; padding: 8px 12px; font-size: 13px;",
+                                        style: "margin-top: 10px; padding: 10px 14px; font-size: 13px;",
                                         onclick: move |_| {
                                             overrides.set(apply_plan(&plan_clone));
                                         },
-                                        "Áp dụng mô phỏng gói lên {plan.target_grade_label}"
+                                        "Áp dụng gói lên {plan.target_grade_label}"
                                     }
                                 }
                             }
@@ -626,15 +642,15 @@ pub fn GpaImprovementSection() -> Element {
             }
         }
 
-        div { class: "muted", style: "font-weight: 700; margin-top: 2px;",
-            "Các môn có thể học cải thiện ({analysis.candidates.len()} môn • xếp theo hiệu quả tăng GPA)"
+        div { class: "section-label",
+            "Môn có thể cải thiện ({analysis.candidates.len()} môn • xếp theo mức tăng GPA)"
         }
 
         if analysis.candidates.is_empty() {
             div { class: "card empty-state",
-                div { style: "font-size: 28px; margin-bottom: 6px;", "🏆" }
-                div { style: "font-weight: 700; color: var(--text);",
-                    "Tất cả các môn tính GPA của bạn đều đã đạt A (4.0)!"
+                GeminiSparkle { size: 28 }
+                div { style: "font-weight: 600; color: var(--text);",
+                    "Tất cả môn tính GPA của bạn đều đã đạt A (4.0)!"
                 }
             }
         } else {
@@ -649,20 +665,20 @@ pub fn GpaImprovementSection() -> Element {
                     rsx! {
                         div { key: "cand-{code_key}", class: "card",
                             div { class: "row",
-                                div { style: "flex: 1;",
-                                    div { style: "font-weight: 700; font-size: 15px;",
+                                div { style: "flex: 1; min-width: 0;",
+                                    div { style: "font-weight: 600; font-size: 15px;",
                                         "{cand.subject_name}"
                                     }
-                                    div { class: "muted", style: "font-size: 12px;",
+                                    div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
                                         "{cand.subject_code} • {cand.credits} TC"
                                         if let Some(m10) = cand.current_mark10 {
-                                            " • Điểm hệ 10: {m10:.1}"
+                                            " • Hệ 10: {m10:.1}"
                                         }
                                     }
                                 }
                                 span {
                                     class: "{grade_pill_class(&cand.current_letter)}",
-                                    style: "font-size: 13px; padding: 4px 10px;",
+                                    style: "font-size: 13px; padding: 4px 11px;",
                                     "{cand.current_letter} ({cand.current_gpa4:.0})"
                                 }
                             }
@@ -675,7 +691,7 @@ pub fn GpaImprovementSection() -> Element {
                                         map.remove(&k_keep);
                                     },
                                     span { "Giữ {cand.current_letter}" }
-                                    span { style: "font-size: 10px; opacity: 0.8;", "+0.00" }
+                                    span { style: "font-size: 10.5px; opacity: 0.78;", "+0.00" }
                                 }
                                 button {
                                     class: if picked == Some(3.0) { "grade-choice-btn active" } else { "grade-choice-btn" },
@@ -685,7 +701,7 @@ pub fn GpaImprovementSection() -> Element {
                                         map.insert(k_b.clone(), 3.0);
                                     },
                                     span { "Lên B (3)" }
-                                    span { style: "font-size: 10px; opacity: 0.85;",
+                                    span { style: "font-size: 10.5px; opacity: 0.85;",
                                         if let Some(g) = cand.gain_to_b { "+{g:.2}" } else { "—" }
                                     }
                                 }
@@ -697,7 +713,7 @@ pub fn GpaImprovementSection() -> Element {
                                         map.insert(k_a.clone(), 4.0);
                                     },
                                     span { "Lên A (4)" }
-                                    span { style: "font-size: 10px; opacity: 0.85;",
+                                    span { style: "font-size: 10.5px; opacity: 0.85;",
                                         if let Some(g) = cand.gain_to_a { "+{g:.2}" } else { "—" }
                                     }
                                 }

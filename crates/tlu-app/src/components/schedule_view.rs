@@ -5,6 +5,9 @@ use tlu_core::{
     ScheduleSession,
 };
 
+use crate::components::icons::{
+    IconCalendar, IconChevronLeft, IconChevronRight, IconPin,
+};
 use crate::state::{AppState, ScheduleMode};
 
 #[component]
@@ -18,11 +21,17 @@ pub fn ScheduleView() -> Element {
     let week = *state.selected_week.read();
     let courses = state.courses.read().clone();
     let hours = state.course_hours.read().clone();
+    let user = state.user.read().clone();
 
     let current_sem = semesters.iter().find(|s| s.id == sem_id).cloned();
     let max_week = max_semester_week(&courses);
     let today = today_vn();
     let today_tlu_day = weekday_to_tlu_day(today);
+
+    let first_name = user
+        .as_ref()
+        .and_then(|u| u.full_name.split_whitespace().last())
+        .unwrap_or("bạn");
 
     let today_sessions = current_sem
         .as_ref()
@@ -37,24 +46,37 @@ pub fn ScheduleView() -> Element {
         .unwrap_or_else(|| "Thời khóa biểu".to_string());
 
     rsx! {
-        // Semester picker
+        // Signature Gemini Greeting
+        div { class: "gm-greeting",
+            div { class: "gm-greeting-hi", "Xin chào, {first_name}" }
+            div { class: "gm-greeting-sub",
+                "{day_of_week_label(today_tlu_day)}, {today.format(\"%d/%m/%Y\")}"
+                if let Some(ref sem) = current_sem {
+                    " • Tuần {academic_week_for_date(sem, today)}"
+                }
+            }
+        }
+
+        // Semester selector
         if !semesters.is_empty() {
-            select {
-                class: "select",
-                value: "{sem_id}",
-                onchange: move |e| {
-                    if let Ok(new_id) = e.value().parse::<i64>() {
-                        spawn(async move {
-                            state.switch_semester(new_id).await;
-                        });
-                    }
-                },
-                for sem in &semesters {
-                    option {
-                        key: "{sem.id}",
-                        value: "{sem.id}",
-                        selected: sem.id == sem_id,
-                        "{sem.semester_name}"
+            div { class: "select-wrap",
+                select {
+                    class: "select",
+                    value: "{sem_id}",
+                    onchange: move |e| {
+                        if let Ok(new_id) = e.value().parse::<i64>() {
+                            spawn(async move {
+                                state.switch_semester(new_id).await;
+                            });
+                        }
+                    },
+                    for sem in &semesters {
+                        option {
+                            key: "{sem.id}",
+                            value: "{sem.id}",
+                            selected: sem.id == sem_id,
+                            "{sem.semester_name}"
+                        }
                     }
                 }
             }
@@ -75,53 +97,48 @@ pub fn ScheduleView() -> Element {
         }
 
         if mode == ScheduleMode::Today {
-            div { class: "card",
-                div { class: "row",
-                    div {
-                        div { style: "font-weight: 700; font-size: 16px;",
-                            "{day_of_week_label(today_tlu_day)}, {today.format(\"%d/%m/%Y\")}"
-                        }
-                        if let Some(ref sem) = current_sem {
-                            div { class: "muted",
-                                "Tuần học thứ {academic_week_for_date(sem, today)} • {courses.len()} môn trong kỳ"
-                            }
-                        }
-                    }
-                    span { class: "pill pill-blue", "{today_sessions.len()} ca học" }
-                }
-            }
-
             if today_sessions.is_empty() {
                 div { class: "card empty-state",
-                    div { style: "font-size: 32px; margin-bottom: 8px;", "☀️" }
-                    div { style: "font-weight: 700; color: var(--text);", "Hôm nay không có lịch học" }
-                    div { class: "muted", style: "margin-top: 4px;",
-                        "Chuyển sang \"Lưới tuần\" để xem toàn bộ thời khóa biểu."
+                    IconCalendar { size: 32 }
+                    div { style: "font-weight: 600; color: var(--text); font-size: 16px;",
+                        "Hôm nay không có lịch học"
+                    }
+                    div { class: "muted",
+                        "Chuyển sang Lưới tuần để xem toàn bộ {courses.len()} môn trong kỳ."
                     }
                 }
             } else {
                 for s in &today_sessions {
                     div {
                         key: "{s.course_id}-{s.start_period}",
-                        class: "card",
-                        div { class: "row",
-                            span { class: "pill pill-blue",
-                                "Tiết {s.start_period}–{s.end_period} • {s.start_time} – {s.end_time}"
-                            }
-                            span { class: "pill pill-gray", "{s.credits} TC" }
-                        }
-                        div { style: "font-weight: 700; font-size: 16px; margin-top: 8px;",
-                            "{s.subject_name}"
-                        }
-                        div { class: "row-wrap", style: "margin-top: 8px;",
-                            span { class: "pill pill-green", "📍 {s.room}" }
-                            if !s.class_code.is_empty() {
-                                span { class: "pill pill-gray", "{s.class_code}" }
+                        class: "card session-card",
+                        div { class: "session-time-col",
+                            span { class: "session-time-start", "{s.start_time}" }
+                            span { class: "session-time-end", "{s.end_time}" }
+                            span { class: "pill pill-blue", style: "margin-top: 6px; padding: 2px 7px; font-size: 11px;",
+                                "T{s.start_period}–{s.end_period}"
                             }
                         }
-                        if !s.lecturer.is_empty() {
-                            div { class: "muted", style: "margin-top: 6px;",
-                                "GV: {s.lecturer}"
+                        div { class: "session-body",
+                            div { class: "row",
+                                div { style: "font-weight: 600; font-size: 15.5px; letter-spacing: -0.2px;",
+                                    "{s.subject_name}"
+                                }
+                                span { class: "pill pill-gray", "{s.credits} TC" }
+                            }
+                            div { class: "row-wrap", style: "margin-top: 8px;",
+                                span { class: "pill pill-green",
+                                    IconPin { size: 12 }
+                                    "{s.room}"
+                                }
+                                if !s.class_code.is_empty() {
+                                    span { class: "pill pill-gray", "{s.class_code}" }
+                                }
+                            }
+                            if !s.lecturer.is_empty() {
+                                div { class: "muted", style: "margin-top: 6px; font-size: 12.5px;",
+                                    "GV: {s.lecturer}"
+                                }
                             }
                         }
                     }
@@ -138,20 +155,20 @@ pub fn ScheduleView() -> Element {
                             state.selected_week.set(week - 1);
                         }
                     },
-                    "‹"
+                    IconChevronLeft { size: 18 }
                 }
                 div { style: "text-align: center;",
-                    div { style: "font-weight: 700; font-size: 15px;", "Tuần {week}" }
+                    div { style: "font-weight: 600; font-size: 15px;", "Tuần {week}" }
                     div { class: "muted", style: "font-size: 12px;", "{week_range_label}" }
                 }
-                div { class: "row",
+                div { class: "row-start",
                     if let Some(ref sem) = current_sem {
                         {
                             let cur_w = academic_week_for_date(sem, today);
                             rsx! {
                                 button {
-                                    class: "icon-btn",
-                                    style: "font-size: 11px; padding: 6px 8px;",
+                                    class: "chip",
+                                    style: "padding: 6px 11px; font-size: 12px;",
                                     onclick: move |_| state.selected_week.set(cur_w),
                                     "Tuần nay"
                                 }
@@ -166,28 +183,27 @@ pub fn ScheduleView() -> Element {
                                 state.selected_week.set(week + 1);
                             }
                         },
-                        "›"
+                        IconChevronRight { size: 18 }
                     }
                 }
             }
 
-            // Detail banner when a block is tapped
             if let Some(sel) = selected_session.read().clone() {
-                div { class: "card", style: "border-left: 4px solid var(--accent);",
+                div { class: "card", style: "background: var(--surface-2);",
                     div { class: "row",
-                        div { style: "font-weight: 700;", "{sel.subject_name}" }
+                        div { style: "font-weight: 600; font-size: 15px;", "{sel.subject_name}" }
                         button {
-                            class: "icon-btn",
-                            style: "padding: 3px 8px; font-size: 12px;",
+                            class: "chip",
+                            style: "padding: 4px 10px; font-size: 12px;",
                             onclick: move |_| selected_session.set(None),
                             "Đóng"
                         }
                     }
-                    div { class: "muted", style: "margin-top: 4px;",
+                    div { class: "muted", style: "margin-top: 6px;",
                         "{day_of_week_label(sel.day_of_week)} • Tiết {sel.start_period}–{sel.end_period} ({sel.start_time} – {sel.end_time})"
                     }
                     div { class: "muted", style: "margin-top: 2px;",
-                        "Phòng: {sel.room} • Lớp: {sel.class_code} • Tuần {sel.from_week}–{sel.to_week}"
+                        "Phòng {sel.room} • Lớp {sel.class_code} • Tuần {sel.from_week}–{sel.to_week}"
                     }
                     if !sel.lecturer.is_empty() {
                         div { class: "muted", style: "margin-top: 2px;", "Giảng viên: {sel.lecturer}" }
@@ -195,10 +211,9 @@ pub fn ScheduleView() -> Element {
                 }
             }
 
-            // Weekly grid (Mon..Sun x Periods 1..15)
+            // Weekly grid (Mon..Sun x Periods 1..15) with sticky left period column
             div { class: "grid-scroll",
                 div { class: "timetable-grid",
-                    // Header row
                     div { class: "grid-head", "Tiết" }
                     for day in 2u8..=8u8 {
                         div {
@@ -208,7 +223,6 @@ pub fn ScheduleView() -> Element {
                         }
                     }
 
-                    // Period rows 1..=15
                     for period in 1u8..=15u8 {
                         div { key: "p-{period}", class: "grid-period", "T{period}" }
                         for day in 2u8..=8u8 {
@@ -235,7 +249,7 @@ pub fn ScheduleView() -> Element {
                                                             div { style: "overflow: hidden; text-overflow: ellipsis;",
                                                                 "{sess.subject_name}"
                                                             }
-                                                            div { style: "opacity: 0.9; font-size: 10px;",
+                                                            div { style: "opacity: 0.88; font-size: 10px;",
                                                                 "{sess.room}"
                                                             }
                                                         }
@@ -251,24 +265,30 @@ pub fn ScheduleView() -> Element {
                 }
             }
 
-            // Also list all week sessions below for quick reading on narrow screens
             if !week_sessions.is_empty() {
-                div { class: "muted", style: "font-weight: 700; margin-top: 4px;",
-                    "Danh sách môn học tuần {week} ({week_sessions.len()} buổi)"
+                div { class: "section-label",
+                    "Chi tiết tuần {week} ({week_sessions.len()} buổi)"
                 }
                 for s in &week_sessions {
                     div {
                         key: "list-{s.course_id}-{s.day_of_week}-{s.start_period}",
-                        class: "card",
-                        div { class: "row",
-                            span { class: "pill pill-blue",
-                                "{day_of_week_label(s.day_of_week)} • T{s.start_period}–{s.end_period}"
-                            }
-                            span { class: "muted", "{s.start_time} – {s.end_time}" }
+                        class: "card session-card",
+                        div { class: "session-time-col",
+                            span { class: "session-time-start", "{day_of_week_short(s.day_of_week)}" }
+                            span { class: "session-time-end", "T{s.start_period}–{s.end_period}" }
+                            span { class: "session-time-end", "{s.start_time}" }
                         }
-                        div { style: "font-weight: 700; margin-top: 6px;", "{s.subject_name}" }
-                        div { class: "muted", style: "margin-top: 2px;",
-                            "📍 {s.room} • {s.class_code}"
+                        div { class: "session-body",
+                            div { style: "font-weight: 600; font-size: 15px;", "{s.subject_name}" }
+                            div { class: "row-wrap", style: "margin-top: 6px;",
+                                span { class: "pill pill-blue",
+                                    IconPin { size: 12 }
+                                    "{s.room}"
+                                }
+                                if !s.class_code.is_empty() {
+                                    span { class: "pill pill-gray", "{s.class_code}" }
+                                }
+                            }
                         }
                     }
                 }

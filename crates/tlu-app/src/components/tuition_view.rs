@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use tlu_core::format_vnd;
 
+use crate::components::icons::{GeminiSparkle, IconWallet};
 use crate::state::AppState;
 
 #[component]
@@ -11,10 +12,12 @@ pub fn TuitionView() -> Element {
     match tuition {
         None => rsx! {
             div { class: "card empty-state",
-                div { style: "font-size: 32px; margin-bottom: 8px;", "💳" }
-                div { style: "font-weight: 700; color: var(--text);", "Chưa có dữ liệu học phí" }
-                div { class: "muted", style: "margin-top: 4px;",
-                    "Nhấn nút Làm mới ở góc phải để tải công nợ từ sinhvien1.tlu.edu.vn."
+                IconWallet { size: 32 }
+                div { style: "font-weight: 600; color: var(--text); font-size: 16px;",
+                    "Chưa có dữ liệu học phí"
+                }
+                div { class: "muted",
+                    "Nhấn nút tải lại ở góc trên để cập nhật công nợ học phí."
                 }
             }
         },
@@ -26,31 +29,34 @@ pub fn TuitionView() -> Element {
             };
 
             rsx! {
-                // Hero summary card
-                div { class: "hero-card",
-                    div { class: "hero-label", "Số tiền còn phải nộp" }
-                    div { class: "hero-value", "{format_vnd(summary.remaining_amount)}" }
+                div { class: "gm-hero",
+                    div { class: "gm-hero-eyebrow",
+                        GeminiSparkle { size: 15 }
+                        "Số tiền còn phải nộp"
+                    }
+                    div { class: "gm-hero-value", "{format_vnd(summary.remaining_amount)}" }
 
-                    div { class: "hero-grid",
-                        div { class: "hero-metric",
-                            div { class: "hero-metric-label", "Tổng phải nộp" }
-                            div { class: "hero-metric-value", "{format_vnd(summary.total_payable)}" }
+                    div { class: "gm-hero-stats",
+                        div {
+                            div { class: "gm-stat-label", "Tổng phải nộp" }
+                            div { class: "gm-stat-value", "{format_vnd(summary.total_payable)}" }
                         }
-                        div { class: "hero-metric",
-                            div { class: "hero-metric-label", "Đã thanh toán" }
-                            div { class: "hero-metric-value", "{format_vnd(summary.total_paid)}" }
+                        div {
+                            div { class: "gm-stat-label", "Đã thanh toán" }
+                            div { class: "gm-stat-value", style: "color: var(--green);",
+                                "{format_vnd(summary.total_paid)}"
+                            }
                         }
                     }
 
                     div { class: "progress-track",
                         div { class: "progress-fill", style: "width: {pct:.0}%;" }
                     }
-                    div { style: "font-size: 12px; opacity: 0.88; margin-top: 6px; text-align: right;",
+                    div { class: "muted", style: "font-size: 12px; margin-top: 6px; text-align: right;",
                         "Đã hoàn thành {pct:.0}%"
                     }
                 }
 
-                // Itemized semesters
                 if summary.items.is_empty() {
                     div { class: "card empty-state", "Không có khoản học phí nào." }
                 } else {
@@ -62,7 +68,7 @@ pub fn TuitionView() -> Element {
                                 div { key: "{item.id}-{item.semester_name}", class: "card",
                                     div { class: "row",
                                         div {
-                                            div { style: "font-weight: 700; font-size: 15px;",
+                                            div { style: "font-weight: 600; font-size: 15.5px;",
                                                 if item.semester_name.is_empty() {
                                                     "Khoản thu #{item.id}"
                                                 } else {
@@ -70,7 +76,7 @@ pub fn TuitionView() -> Element {
                                                 }
                                             }
                                             if !item.period_name.is_empty() {
-                                                div { class: "muted", "{item.period_name}" }
+                                                div { class: "muted", style: "font-size: 12.5px;", "{item.period_name}" }
                                             }
                                         }
                                         if paid_off {
@@ -80,27 +86,31 @@ pub fn TuitionView() -> Element {
                                         }
                                     }
 
-                                    div { class: "row", style: "margin-top: 10px; font-size: 14px;",
-                                        span { class: "muted", "Phải nộp:" }
-                                        span { style: "font-weight: 700;", "{format_vnd(item.amount)}" }
-                                    }
-                                    div { class: "row", style: "margin-top: 4px; font-size: 14px;",
-                                        span { class: "muted", "Đã nộp:" }
-                                        span { style: "font-weight: 700; color: var(--green);",
-                                            "{format_vnd(item.amount_paid)}"
+                                    div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 6px;",
+                                        div { class: "row", style: "font-size: 14px;",
+                                            span { class: "muted", "Phải nộp" }
+                                            span { style: "font-weight: 600; font-variant-numeric: tabular-nums;",
+                                                "{format_vnd(item.amount)}"
+                                            }
                                         }
-                                    }
-                                    if rem > 0.0 {
-                                        div { class: "row", style: "margin-top: 4px; font-size: 14px;",
-                                            span { class: "muted", "Còn lại:" }
-                                            span { style: "font-weight: 700; color: var(--red);",
-                                                "{format_vnd(rem)}"
+                                        div { class: "row", style: "font-size: 14px;",
+                                            span { class: "muted", "Đã nộp" }
+                                            span { style: "font-weight: 600; color: var(--green); font-variant-numeric: tabular-nums;",
+                                                "{format_vnd(item.amount_paid)}"
+                                            }
+                                        }
+                                        if rem > 0.0 {
+                                            div { class: "row", style: "font-size: 14px;",
+                                                span { class: "muted", "Còn lại" }
+                                                span { style: "font-weight: 700; color: var(--red); font-variant-numeric: tabular-nums;",
+                                                    "{format_vnd(rem)}"
+                                                }
                                             }
                                         }
                                     }
 
                                     if !item.details.is_empty() {
-                                        div { style: "border-top: 1px solid var(--border); margin-top: 10px; padding-top: 8px; display: flex; flex-direction: column; gap: 6px;",
+                                        div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 8px;",
                                             for d in &item.details {
                                                 {
                                                     let detail_amount = if d.total_amount > 0.0 {
@@ -114,10 +124,10 @@ pub fn TuitionView() -> Element {
                                                             div {
                                                                 div { "{d.fee_name}" }
                                                                 if !d.note.is_empty() {
-                                                                    div { class: "muted", style: "font-size: 11px;", "{d.note}" }
+                                                                    div { class: "muted", style: "font-size: 11.5px;", "{d.note}" }
                                                                 }
                                                             }
-                                                            span { style: "font-weight: 600; white-space: nowrap;",
+                                                            span { style: "font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums;",
                                                                 "{formatted_amount}"
                                                             }
                                                         }
@@ -128,7 +138,7 @@ pub fn TuitionView() -> Element {
                                     }
 
                                     if !item.note.is_empty() {
-                                        div { class: "muted", style: "margin-top: 8px; font-size: 12px;",
+                                        div { class: "muted", style: "margin-top: 10px; font-size: 12px;",
                                             "Ghi chú: {item.note}"
                                         }
                                     }

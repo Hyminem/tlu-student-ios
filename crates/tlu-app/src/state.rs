@@ -51,6 +51,7 @@ pub struct AppState {
     pub registration: Signal<Option<RegistrationPeriodData>>,
 
     pub loading: Signal<bool>,
+    pub dark_mode: Signal<bool>,
     pub error_banner: Signal<Option<String>>,
     pub toast_message: Signal<Option<String>>,
 }
@@ -89,6 +90,7 @@ impl AppState {
             selected_reg_period_id: use_signal(|| 0),
             registration: use_signal(|| None),
             loading: use_signal(|| false),
+            dark_mode: use_signal(|| true),
             error_banner: use_signal(|| None),
             toast_message: use_signal(|| None),
         }
