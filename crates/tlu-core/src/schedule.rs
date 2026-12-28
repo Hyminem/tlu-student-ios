@@ -282,3 +282,61 @@ pub fn sessions_for_registration_classes(
     out.sort_by_key(|s| (s.day_of_week, s.start_period, s.end_period));
     out
 }
+
+/// Teaching phase of a class within the semester (TLU chia mỗi học kỳ thành 2 giai đoạn).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudyPhase {
+    /// Giai đoạn 1: toàn bộ buổi học nằm ở nửa đầu học kỳ.
+    Phase1,
+    /// Giai đoạn 2: toàn bộ buổi học nằm ở nửa sau học kỳ.
+    Phase2,
+    /// Học xuyên suốt cả 2 giai đoạn.
+    FullSemester,
+}
+
+impl StudyPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            StudyPhase::Phase1 => "Giai đoạn 1",
+            StudyPhase::Phase2 => "Giai đoạn 2",
+            StudyPhase::FullSemester => "Cả kỳ",
+        }
+    }
+
+    pub fn css_class(self) -> &'static str {
+        match self {
+            StudyPhase::Phase1 => "ph-1",
+            StudyPhase::Phase2 => "ph-2",
+            StudyPhase::FullSemester => "ph-all",
+        }
+    }
+}
+
+/// Last week of giai đoạn 1, derived from the longest week span (e.g. 16 tuần → GĐ1 = tuần 1–8).
+pub fn phase_split_week(sessions: &[ScheduleSession]) -> u8 {
+    let max_week = sessions
+        .iter()
+        .map(|s| if s.to_week == 0 { 0 } else { s.to_week })
+        .max()
+        .unwrap_or(0);
+    if max_week < 2 {
+        return 0;
+    }
+    max_week.div_ceil(2)
+}
+
+/// Classify a session into giai đoạn 1 / giai đoạn 2 / cả kỳ given the split week.
+pub fn session_phase(session: &ScheduleSession, split_week: u8) -> StudyPhase {
+    if split_week == 0 || (session.from_week == 0 && session.to_week == 0) {
+        return StudyPhase::FullSemester;
+    }
+    let from = session.from_week.max(1);
+    let to = if session.to_week == 0 { u8::MAX } else { session.to_week };
+    if to <= split_week {
+        StudyPhase::Phase1
+    } else if from > split_week {
+        StudyPhase::Phase2
+    } else {
+        StudyPhase::FullSemester
+    }
+}

@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use tlu_core::{day_of_week_short, ScheduleSession};
+use tlu_core::{day_of_week_short, session_phase, ScheduleSession};
 
 /// Origin of a block rendered in the weekly timetable grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,8 @@ pub fn entry_has_conflict(entry: &GridEntry, all: &[GridEntry]) -> bool {
 pub fn WeekGrid(
     entries: Vec<GridEntry>,
     highlight_day: Option<u8>,
+    /// Last week of giai đoạn 1 (0 = không chia giai đoạn).
+    split_week: u8,
     on_select: EventHandler<GridEntry>,
 ) -> Element {
     rsx! {
@@ -78,7 +80,9 @@ pub fn WeekGrid(
                                             let conflict = entry_has_conflict(&entry, &entries);
                                             let span = entry.session.period_span() as i32;
                                             let height_px = span * 46 - 4;
-                                            let mut cls = format!("grid-block c-{}", entry.session.color_index);
+                                            // Tô màu theo giai đoạn (GĐ1 / GĐ2 / cả kỳ) thay vì mỗi môn một màu cho đỡ rối mắt
+                                            let phase = session_phase(&entry.session, split_week);
+                                            let mut cls = format!("grid-block {}", phase.css_class());
                                             if entry.kind == GridKind::Pinned {
                                                 cls.push_str(" pinned");
                                             }

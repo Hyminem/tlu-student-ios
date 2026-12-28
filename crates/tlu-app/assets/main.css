@@ -782,6 +782,11 @@ body {
 .c-6 { background: #15803d; }
 .c-7 { background: #374151; }
 
+/* Màu theo giai đoạn học (thay cho mỗi môn 1 màu) */
+.ph-1 { background: #2f6fde; }
+.ph-2 { background: #8b5cf6; }
+.ph-all { background: #475569; }
+
 .grid-cell-stack {
   display: flex;
   gap: 2px;
@@ -837,6 +842,9 @@ body {
   vertical-align: -2px;
   background: #2b6cb0;
 }
+.grid-legend .sw.ph-1 { background: #2f6fde; }
+.grid-legend .sw.ph-2 { background: #8b5cf6; }
+.grid-legend .sw.ph-all { background: #475569; }
 .grid-legend .sw.pinned {
   outline: 2px dashed var(--text-muted);
   outline-offset: -2px;

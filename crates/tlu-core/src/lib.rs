@@ -39,7 +39,7 @@ pub use resilience::{
 pub use schedule::{
     academic_week_for_date, epoch_ms_to_vn_date, format_vn_date, max_semester_week,
     sessions_for_date, sessions_for_registration_classes, sessions_for_week, today_vn,
-    week_date_range, weekday_to_tlu_day,
+    week_date_range, weekday_to_tlu_day, phase_split_week, session_phase, StudyPhase,
     ScheduleSession,
 };
 pub use storage::PinnedCourse;
@@ -369,6 +369,29 @@ mod tests {
         // Verify first demo exam (in 4 days) fires ~1 day from now (3 days prior)
         let diff_hours = (exam_alerts[0].fire_at_secs - now.timestamp()) / 3600;
         assert!(diff_hours >= 0 && diff_hours <= 48);
+    }
+
+    #[test]
+    fn classifies_phase_1_phase_2_and_full_semester() {
+        let demo = build_demo_dataset();
+        let mut base = sessions_for_week(&demo.courses, &demo.course_hours, 1)
+            .into_iter()
+            .next()
+            .expect("demo has sessions");
+        let mk = |from: u8, to: u8, b: &mut ScheduleSession| {
+            b.from_week = from;
+            b.to_week = to;
+            b.clone()
+        };
+        let s1 = mk(1, 8, &mut base);
+        let s2 = mk(9, 16, &mut base);
+        let s3 = mk(1, 16, &mut base);
+        let split = phase_split_week(&[s1.clone(), s2.clone(), s3.clone()]);
+        assert_eq!(split, 8);
+        assert_eq!(session_phase(&s1, split), StudyPhase::Phase1);
+        assert_eq!(session_phase(&s2, split), StudyPhase::Phase2);
+        assert_eq!(session_phase(&s3, split), StudyPhase::FullSemester);
+        assert_eq!(StudyPhase::Phase1.label(), "Giai đoạn 1");
     }
 }
 

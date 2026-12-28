@@ -1,7 +1,8 @@
 use dioxus::prelude::*;
 use tlu_core::{
     day_of_week_label, detect_conflicts_against_enrolled, detect_conflicts_against_selected,
-    sessions_for_registration_classes, RegistrationClass, ScheduleConflict,
+    phase_split_week, session_phase, sessions_for_registration_classes, RegistrationClass,
+    ScheduleConflict,
 };
 
 use crate::components::icons::{
@@ -95,6 +96,10 @@ pub fn RegistrationView() -> Element {
         .filter(|e| entry_has_conflict(e, &planned_entries))
         .count();
     let show_planned_now = *show_planned.read();
+    let planned_split = {
+        let all: Vec<_> = planned_entries.iter().map(|e| e.session.clone()).collect();
+        phase_split_week(&all)
+    };
 
     rsx! {
         // ====================================================================
@@ -228,6 +233,7 @@ pub fn RegistrationView() -> Element {
                         }
                         div { class: "muted", style: "margin-top: 6px;",
                             if sel.kind == GridKind::Pinned { "Đã ghim • " } else { "Đã đăng ký • " }
+                            "{session_phase(&sel.session, planned_split).label()} • "
                             "{day_of_week_label(sel.session.day_of_week)} • Tiết {sel.session.start_period}–{sel.session.end_period} ({sel.session.start_time} – {sel.session.end_time})"
                         }
                         div { class: "muted", style: "margin-top: 2px;",
@@ -241,10 +247,13 @@ pub fn RegistrationView() -> Element {
                 WeekGrid {
                     entries: planned_entries.clone(),
                     highlight_day: None,
+                    split_week: planned_split,
                     on_select: move |e: GridEntry| planned_selected.set(Some(e)),
                 }
                 div { class: "grid-legend",
-                    span { span { class: "sw" } "Đã đăng ký" }
+                    span { span { class: "sw ph-1" } "Giai đoạn 1" }
+                    span { span { class: "sw ph-2" } "Giai đoạn 2" }
+                    span { span { class: "sw ph-all" } "Cả kỳ" }
                     span { span { class: "sw pinned" } "Đã ghim" }
                     span { span { class: "sw conflict" } "Trùng lịch" }
                 }

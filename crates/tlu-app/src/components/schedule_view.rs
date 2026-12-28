@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use tlu_core::{
     academic_week_for_date, day_of_week_label, day_of_week_short, max_semester_week,
     sessions_for_date, sessions_for_registration_classes, sessions_for_week, today_vn,
-    week_date_range, weekday_to_tlu_day, RegistrationClass, ScheduleSession,
+    week_date_range, weekday_to_tlu_day, session_phase, RegistrationClass, ScheduleSession,
 };
 
 use crate::components::icons::{
@@ -26,6 +26,8 @@ pub fn ScheduleView() -> Element {
 
     let current_sem = semesters.iter().find(|s| s.id == sem_id).cloned();
     let max_week = max_semester_week(&courses);
+    // Mốc chia giai đoạn: nửa đầu học kỳ = GĐ1, nửa sau = GĐ2
+    let split_week: u8 = max_week.div_ceil(2);
     let today = today_vn();
     let today_tlu_day = weekday_to_tlu_day(today);
 
@@ -236,7 +238,7 @@ pub fn ScheduleView() -> Element {
                         }
                     }
                     div { class: "muted", style: "margin-top: 6px;",
-                        "{day_of_week_label(sel.day_of_week)} • Tiết {sel.start_period}–{sel.end_period} ({sel.start_time} – {sel.end_time})"
+                        "{session_phase(&sel, split_week).label()} • {day_of_week_label(sel.day_of_week)} • Tiết {sel.start_period}–{sel.end_period} ({sel.start_time} – {sel.end_time})"
                     }
                     div { class: "muted", style: "margin-top: 2px;",
                         "Phòng {sel.room} • Lớp {sel.class_code} • Tuần {sel.from_week}–{sel.to_week}"
@@ -250,12 +252,15 @@ pub fn ScheduleView() -> Element {
             WeekGrid {
                 entries: grid_entries.clone(),
                 highlight_day: Some(today_tlu_day),
+                split_week: split_week,
                 on_select: move |e: GridEntry| selected_session.set(Some(e.session)),
             }
-            if !pinned_week_sessions.is_empty() {
-                div { class: "grid-legend",
-                    span { span { class: "sw" } "Lịch học" }
-                    span { span { class: "sw pinned" } "Lớp đã ghim ({pinned_week_sessions.len()})" }
+            div { class: "grid-legend",
+                span { span { class: "sw ph-1" } "Giai đoạn 1 (tuần 1–{split_week})" }
+                span { span { class: "sw ph-2" } "Giai đoạn 2 (tuần {split_week + 1}–{max_week})" }
+                span { span { class: "sw ph-all" } "Cả kỳ" }
+                if !pinned_week_sessions.is_empty() {
+                    span { span { class: "sw pinned" } "Đã ghim ({pinned_week_sessions.len()})" }
                     span { span { class: "sw conflict" } "Trùng lịch" }
                 }
             }
