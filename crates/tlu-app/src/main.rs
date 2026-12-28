@@ -293,6 +293,8 @@ mod tests {
         assert!(reg_html.contains("Săn môn tự động"));
         assert!(reg_html.contains("Bắt đầu săn môn"));
         assert!(reg_html.contains("Trùng với Lập trình hệ thống với Rust"));
+        assert!(reg_html.contains("TKB tuần dự kiến"));
+        assert!(reg_html.contains("timetable-grid"));
 
         let tuition_html = dioxus_ssr::render_element(rsx! {
             FixtureTabHarness { tab: AppTab::Tuition }

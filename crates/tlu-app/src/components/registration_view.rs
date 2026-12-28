@@ -1,12 +1,13 @@
 use dioxus::prelude::*;
 use tlu_core::{
     day_of_week_label, detect_conflicts_against_enrolled, detect_conflicts_against_selected,
-    RegistrationClass, ScheduleConflict,
+    sessions_for_registration_classes, RegistrationClass, ScheduleConflict,
 };
 
 use crate::components::icons::{
     GeminiSparkle, IconAlert, IconBookmark, IconRegister, IconSearch,
 };
+use crate::components::week_grid::{entry_has_conflict, GridEntry, GridKind, WeekGrid};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub fn RegistrationView() -> Element {
     let state = use_context::<AppState>();
     let mut search = use_signal(String::new);
     let mut filter = use_signal(|| RegFilter::All);
+    let mut show_planned = use_signal(|| true);
+    let mut planned_selected = use_signal(|| Option::<GridEntry>::None);
 
     let semesters = state.semesters.read().clone();
     let selected_period_id = *state.selected_reg_period_id.read();
@@ -70,6 +73,28 @@ pub fn RegistrationView() -> Element {
 
     let pinned_credits: u32 = pinned_list.iter().map(|p| p.class.credits as u32).sum();
     let total_selected_credits: u32 = selected_classes.iter().map(|c| c.credits as u32).sum();
+
+    let hours = state.course_hours.read().clone();
+    let pinned_only: Vec<RegistrationClass> = pinned_list
+        .iter()
+        .filter(|p| !selected_classes.iter().any(|c| c.id == p.class.id))
+        .map(|p| p.class.clone())
+        .collect();
+    let planned_entries: Vec<GridEntry> =
+        sessions_for_registration_classes(&selected_classes, &hours, None)
+            .into_iter()
+            .map(|session| GridEntry { session, kind: GridKind::Registered })
+            .chain(
+                sessions_for_registration_classes(&pinned_only, &hours, None)
+                    .into_iter()
+                    .map(|session| GridEntry { session, kind: GridKind::Pinned }),
+            )
+            .collect();
+    let planned_conflicts = planned_entries
+        .iter()
+        .filter(|e| entry_has_conflict(e, &planned_entries))
+        .count();
+    let show_planned_now = *show_planned.read();
 
     rsx! {
         // ====================================================================
@@ -163,6 +188,65 @@ pub fn RegistrationView() -> Element {
                     for (idx, line) in hunt_logs.iter().enumerate() {
                         div { key: "hlog-{idx}", "{line}" }
                     }
+                }
+            }
+        }
+
+        // ====================================================================
+        // TKB tuần dự kiến: lớp đã đăng ký + lớp đã ghim trên cùng 1 lưới tuần
+        // ====================================================================
+        if !planned_entries.is_empty() {
+            div { class: "row", style: "padding: 0 4px;",
+                span { class: "section-label", style: "padding: 0;", "TKB tuần dự kiến" }
+                button {
+                    class: "chip",
+                    style: "padding: 5px 11px; font-size: 12px;",
+                    onclick: move |_| {
+                        let v = *show_planned.read();
+                        show_planned.set(!v);
+                    },
+                    if show_planned_now { "Ẩn lưới" } else { "Xem lưới" }
+                }
+            }
+            if show_planned_now {
+                if planned_conflicts > 0 {
+                    div { class: "banner banner-error", style: "font-size: 12.5px;",
+                        IconAlert { size: 15 }
+                        span { "Có {planned_conflicts} buổi bị trùng lịch (ô màu đỏ) — hãy đổi lớp khác trước khi săn." }
+                    }
+                }
+                if let Some(sel) = planned_selected.read().clone() {
+                    div { class: "card", style: "background: var(--surface-2);",
+                        div { class: "row",
+                            div { style: "font-weight: 600; font-size: 15px;", "{sel.session.subject_name}" }
+                            button {
+                                class: "chip",
+                                style: "padding: 4px 10px; font-size: 12px;",
+                                onclick: move |_| planned_selected.set(None),
+                                "Đóng"
+                            }
+                        }
+                        div { class: "muted", style: "margin-top: 6px;",
+                            if sel.kind == GridKind::Pinned { "Đã ghim • " } else { "Đã đăng ký • " }
+                            "{day_of_week_label(sel.session.day_of_week)} • Tiết {sel.session.start_period}–{sel.session.end_period} ({sel.session.start_time} – {sel.session.end_time})"
+                        }
+                        div { class: "muted", style: "margin-top: 2px;",
+                            "Phòng {sel.session.room} • Lớp {sel.session.class_code} • Tuần {sel.session.from_week}–{sel.session.to_week}"
+                        }
+                        if !sel.session.lecturer.is_empty() {
+                            div { class: "muted", style: "margin-top: 2px;", "Giảng viên: {sel.session.lecturer}" }
+                        }
+                    }
+                }
+                WeekGrid {
+                    entries: planned_entries.clone(),
+                    highlight_day: None,
+                    on_select: move |e: GridEntry| planned_selected.set(Some(e)),
+                }
+                div { class: "grid-legend",
+                    span { span { class: "sw" } "Đã đăng ký" }
+                    span { span { class: "sw pinned" } "Đã ghim" }
+                    span { span { class: "sw conflict" } "Trùng lịch" }
                 }
             }
         }

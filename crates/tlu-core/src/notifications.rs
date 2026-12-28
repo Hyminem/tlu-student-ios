@@ -86,28 +86,33 @@ pub fn build_upcoming_reminders(
             continue;
         }
 
-        let room = if !exam.room_name.is_empty() {
-            exam.room_name.as_str()
+        let mut room = if !exam.room_name.is_empty() {
+            exam.room_name.clone()
         } else if !exam.room_code.is_empty() {
-            exam.room_code.as_str()
+            exam.room_code.clone()
         } else {
-            "Xem trong app"
+            "(chưa xếp phòng)".to_string()
         };
+        if !exam.building_name.is_empty() && !room.contains(&exam.building_name) {
+            room = format!("{} – {}", room, exam.building_name);
+        }
         let sbd_part = if !exam.exam_code.is_empty() {
-            format!(" • SBD {}", exam.exam_code)
+            format!(", SBD {}", exam.exam_code)
         } else {
             String::new()
         };
+        let weekday = crate::models::day_of_week_label(weekday_to_tlu_day(exam_date));
 
         exam_reminders.push(ScheduledReminder {
             id: format!("tlu_exam_{}_{}", exam.id, exam.exam_date),
             kind: ReminderKind::ExamThreeDaysBefore,
-            title: "Nhắc lịch thi (còn 3 ngày)".to_string(),
+            title: format!("Lịch thi: {}", exam.subject_name),
             body: format!(
-                "{} • {} lúc {} • Phòng {}{}",
+                "Bạn sẽ thi môn {} lúc {} {}, ngày {} tại phòng {}{}.",
                 exam.subject_name,
-                exam_date.format("%d/%m"),
                 exam_time.format("%H:%M"),
+                weekday,
+                exam_date.format("%d/%m/%Y"),
                 room,
                 sbd_part
             ),
@@ -149,15 +154,15 @@ pub fn build_upcoming_reminders(
                         s.start_period
                     ),
                     kind: ReminderKind::ClassThirtyMinutesBefore,
-                    title: "Sắp đến giờ học (30 phút nữa)".to_string(),
+                    title: format!("Sắp vào học: {}", s.subject_name),
                     body: format!(
-                        "{} • {}–{} (T{}–{}) • {}",
+                        "30 phút nữa bạn sẽ học môn {} tại phòng {} ({}–{}, tiết {}–{}).",
                         s.subject_name,
+                        s.room,
                         s.start_time,
                         s.end_time,
                         s.start_period,
-                        s.end_period,
-                        s.room
+                        s.end_period
                     ),
                     fire_at_secs: fire_secs,
                     fire_label: fire_dt.format("%H:%M %d/%m").to_string(),
@@ -243,7 +248,7 @@ pub fn schedule_test_notification_in_5s() {
         if let (Ok(id), Ok(title), Ok(body)) = (
             CString::new("tlu_test_ping"),
             CString::new("TLU Student • Thông báo hoạt động"),
-            CString::new("Lịch thi sẽ báo trước 3 ngày và lịch học sẽ báo trước 30 phút!"),
+            CString::new("Thông báo đã hoạt động: lịch thi báo trước 3 ngày (giờ, ngày, phòng thi), lịch học báo trước 30 phút (môn & phòng học)."),
         ) {
             unsafe {
                 tlu_ios_request_notification_permission();

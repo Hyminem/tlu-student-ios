@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 
-use crate::models::{CourseHour, EnrolledCourse, Semester, TimetableSlot};
+use crate::models::{CourseHour, EnrolledCourse, RegistrationClass, Semester, TimetableSlot};
 
 /// Vietnam timezone (UTC+7).
 pub fn vietnam_offset() -> FixedOffset {
@@ -210,4 +210,75 @@ pub fn sessions_for_date(
         .into_iter()
         .filter(|s| s.day_of_week == day)
         .collect()
+}
+
+/// Convert registration class sections (pinned / registered during course registration) into
+/// renderable timetable sessions.
+///
+/// - `week = Some(w)`: only slots active in academic week `w`.
+/// - `week = None`: every distinct weekly slot (day + periods) across the whole semester,
+///   used for the "TKB tuần dự kiến" preview in the registration tab.
+pub fn sessions_for_registration_classes(
+    classes: &[RegistrationClass],
+    hours: &[CourseHour],
+    week: Option<u8>,
+) -> Vec<ScheduleSession> {
+    let hour_map = build_hour_map(hours);
+    let mut out: Vec<ScheduleSession> = Vec::new();
+
+    for class in classes {
+        let color_index = subject_color_index("", &class.subject_name);
+        let class_code = if !class.display_code.is_empty() {
+            class.display_code.clone()
+        } else {
+            class.code.clone()
+        };
+        for slot in &class.timetables {
+            if let Some(w) = week {
+                if !slot_active_in_week(slot, w) {
+                    continue;
+                }
+            }
+            let start_period = slot.start_hour.max(1);
+            let end_period = slot.end_hour.max(start_period);
+            if out.iter().any(|s| {
+                s.course_id == class.id
+                    && s.day_of_week == slot.day_of_week
+                    && s.start_period == start_period
+                    && s.end_period == end_period
+            }) {
+                // Same weekly slot split across multiple week ranges: merge the week span.
+                if let Some(existing) = out.iter_mut().find(|s| {
+                    s.course_id == class.id
+                        && s.day_of_week == slot.day_of_week
+                        && s.start_period == start_period
+                }) {
+                    existing.from_week = existing.from_week.min(slot.from_week);
+                    existing.to_week = existing.to_week.max(slot.to_week);
+                }
+                continue;
+            }
+            let (start_time, end_time) = resolve_time_range(slot, &hour_map);
+            out.push(ScheduleSession {
+                course_id: class.id,
+                subject_code: String::new(),
+                subject_name: class.subject_name.clone(),
+                class_code: class_code.clone(),
+                credits: class.credits,
+                day_of_week: slot.day_of_week,
+                start_period,
+                end_period,
+                start_time,
+                end_time,
+                room: slot.full_room(),
+                lecturer: slot.teacher_name.clone(),
+                from_week: slot.from_week,
+                to_week: slot.to_week,
+                color_index,
+            });
+        }
+    }
+
+    out.sort_by_key(|s| (s.day_of_week, s.start_period, s.end_period));
+    out
 }

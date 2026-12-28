@@ -1,13 +1,14 @@
 use dioxus::prelude::*;
 use tlu_core::{
     academic_week_for_date, day_of_week_label, day_of_week_short, max_semester_week,
-    sessions_for_date, sessions_for_week, today_vn, week_date_range, weekday_to_tlu_day,
-    ScheduleSession,
+    sessions_for_date, sessions_for_registration_classes, sessions_for_week, today_vn,
+    week_date_range, weekday_to_tlu_day, RegistrationClass, ScheduleSession,
 };
 
 use crate::components::icons::{
     IconCalendar, IconChevronLeft, IconChevronRight, IconPin,
 };
+use crate::components::week_grid::{GridEntry, GridKind, WeekGrid};
 use crate::state::{AppState, ScheduleMode};
 
 #[component]
@@ -38,6 +39,36 @@ pub fn ScheduleView() -> Element {
         .map(|s| sessions_for_date(&courses, &hours, s, today))
         .unwrap_or_default();
     let week_sessions = sessions_for_week(&courses, &hours, week);
+
+    // Lớp đã ghim ở tab Đăng ký học → hiện chồng lên Lưới tuần của học kỳ tương ứng
+    let pinned = state.pinned_courses.read().clone();
+    let pinned_classes: Vec<RegistrationClass> = pinned
+        .iter()
+        .filter(|p| {
+            let owner = semesters
+                .iter()
+                .find(|s| s.register_periods.iter().any(|rp| rp.id == p.period_id));
+            match owner {
+                Some(s) => s.id == sem_id,
+                None => true,
+            }
+        })
+        .filter(|p| !courses.iter().any(|c| c.id == p.class.id))
+        .map(|p| p.class.clone())
+        .collect();
+    let pinned_ids: Vec<i64> = pinned_classes.iter().map(|c| c.id).collect();
+    let pinned_week_sessions = sessions_for_registration_classes(&pinned_classes, &hours, Some(week));
+    let grid_entries: Vec<GridEntry> = week_sessions
+        .iter()
+        .cloned()
+        .map(|session| GridEntry { session, kind: GridKind::Enrolled })
+        .chain(
+            pinned_week_sessions
+                .iter()
+                .cloned()
+                .map(|session| GridEntry { session, kind: GridKind::Pinned }),
+        )
+        .collect();
 
     let week_range_label = current_sem
         .as_ref()
@@ -191,7 +222,12 @@ pub fn ScheduleView() -> Element {
             if let Some(sel) = selected_session.read().clone() {
                 div { class: "card", style: "background: var(--surface-2);",
                     div { class: "row",
-                        div { style: "font-weight: 600; font-size: 15px;", "{sel.subject_name}" }
+                        div { style: "font-weight: 600; font-size: 15px;",
+                            if pinned_ids.contains(&sel.course_id) {
+                                span { class: "pill pill-blue", style: "margin-right: 6px; font-size: 11px;", "Đã ghim" }
+                            }
+                            "{sel.subject_name}"
+                        }
                         button {
                             class: "chip",
                             style: "padding: 4px 10px; font-size: 12px;",
@@ -211,57 +247,16 @@ pub fn ScheduleView() -> Element {
                 }
             }
 
-            // Weekly grid (Mon..Sun x Periods 1..15) with sticky left period column
-            div { class: "grid-scroll",
-                div { class: "timetable-grid",
-                    div { class: "grid-head", "Tiết" }
-                    for day in 2u8..=8u8 {
-                        div {
-                            key: "head-{day}",
-                            class: if day == today_tlu_day { "grid-head today" } else { "grid-head" },
-                            "{day_of_week_short(day)}"
-                        }
-                    }
-
-                    for period in 1u8..=15u8 {
-                        div { key: "p-{period}", class: "grid-period", "T{period}" }
-                        for day in 2u8..=8u8 {
-                            {
-                                let matching = week_sessions.iter().find(|s| {
-                                    s.day_of_week == day
-                                        && period >= s.start_period
-                                        && period <= s.end_period
-                                });
-                                rsx! {
-                                    div { key: "c-{period}-{day}", class: "grid-cell",
-                                        if let Some(sess) = matching {
-                                            if sess.start_period == period {
-                                                {
-                                                    let sess_clone = sess.clone();
-                                                    let span = sess.period_span() as i32;
-                                                    let height_px = span * 46 - 4;
-                                                    let color_cls = format!("grid-block c-{}", sess.color_index);
-                                                    rsx! {
-                                                        div {
-                                                            class: "{color_cls}",
-                                                            style: "position: relative; z-index: 2; height: {height_px}px; cursor: pointer;",
-                                                            onclick: move |_| selected_session.set(Some(sess_clone.clone())),
-                                                            div { style: "overflow: hidden; text-overflow: ellipsis;",
-                                                                "{sess.subject_name}"
-                                                            }
-                                                            div { style: "opacity: 0.88; font-size: 10px;",
-                                                                "{sess.room}"
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            WeekGrid {
+                entries: grid_entries.clone(),
+                highlight_day: Some(today_tlu_day),
+                on_select: move |e: GridEntry| selected_session.set(Some(e.session)),
+            }
+            if !pinned_week_sessions.is_empty() {
+                div { class: "grid-legend",
+                    span { span { class: "sw" } "Lịch học" }
+                    span { span { class: "sw pinned" } "Lớp đã ghim ({pinned_week_sessions.len()})" }
+                    span { span { class: "sw conflict" } "Trùng lịch" }
                 }
             }
 

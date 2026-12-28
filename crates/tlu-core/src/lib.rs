@@ -38,7 +38,8 @@ pub use resilience::{
 };
 pub use schedule::{
     academic_week_for_date, epoch_ms_to_vn_date, format_vn_date, max_semester_week,
-    sessions_for_date, sessions_for_week, today_vn, week_date_range, weekday_to_tlu_day,
+    sessions_for_date, sessions_for_registration_classes, sessions_for_week, today_vn,
+    week_date_range, weekday_to_tlu_day,
     ScheduleSession,
 };
 pub use storage::PinnedCourse;
@@ -357,8 +358,14 @@ mod tests {
 
         assert!(!exam_alerts.is_empty());
         assert!(!class_alerts.is_empty());
-        assert!(exam_alerts[0].title.contains("3 ngày"));
-        assert!(class_alerts[0].title.contains("30 phút"));
+        assert!(exam_alerts[0].title.starts_with("Lịch thi: "));
+        assert!(exam_alerts[0].body.starts_with("Bạn sẽ thi môn "));
+        assert!(exam_alerts[0].body.contains(" lúc "));
+        assert!(exam_alerts[0].body.contains(", ngày "));
+        assert!(exam_alerts[0].body.contains(" tại phòng "));
+        assert!(!exam_alerts[0].body.contains("3 ngày"));
+        assert!(class_alerts[0].body.starts_with("30 phút nữa bạn sẽ học môn "));
+        assert!(class_alerts[0].body.contains(" tại phòng "));
         // Verify first demo exam (in 4 days) fires ~1 day from now (3 days prior)
         let diff_hours = (exam_alerts[0].fire_at_secs - now.timestamp()) / 3600;
         assert!(diff_hours >= 0 && diff_hours <= 48);

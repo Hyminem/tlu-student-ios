@@ -782,6 +782,68 @@ body {
 .c-6 { background: #15803d; }
 .c-7 { background: #374151; }
 
+.grid-cell-stack {
+  display: flex;
+  gap: 2px;
+}
+.grid-cell-stack > .grid-block {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Lớp đã ghim (chưa đăng ký): viền nét đứt, nền mờ để phân biệt với lịch thật */
+.grid-block.pinned {
+  opacity: 0.78;
+  outline: 2px dashed rgba(255, 255, 255, 0.85);
+  outline-offset: -3px;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.10) 0 6px,
+    transparent 6px 12px
+  );
+}
+
+/* Trùng lịch */
+.grid-block.conflict {
+  box-shadow: inset 0 0 0 2px #ff5a5f;
+  background-color: #b42318 !important;
+}
+
+.grid-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.grid-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin: 8px 2px 0;
+}
+.grid-legend .sw {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  margin-right: 5px;
+  vertical-align: -2px;
+  background: #2b6cb0;
+}
+.grid-legend .sw.pinned {
+  outline: 2px dashed var(--text-muted);
+  outline-offset: -2px;
+  opacity: 0.7;
+}
+.grid-legend .sw.conflict { background: #b42318; }
+
 /* ============================================================================
    Progress Bars, Conflict Warning & GPA Grade Choice Pills
    ============================================================================ */

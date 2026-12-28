@@ -6,3 +6,4 @@ pub mod registration_view;
 pub mod schedule_view;
 pub mod tab_bar;
 pub mod tuition_view;
+pub mod week_grid;
