@@ -96,3 +96,37 @@ pub fn load_registration_cache(period_id: Option<i64>) -> TluResult<Option<Cache
     }
     Ok(Some(cached))
 }
+
+const PINNED_FILE: &str = "pinned_courses.json";
+
+/// A course class pinned by the student (typically the day before registration opens),
+/// storing its complete `RegistrationClass` + `raw_json` so hunting works even if the portal is congested.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PinnedCourse {
+    pub period_id: i64,
+    pub class: crate::models::RegistrationClass,
+}
+
+fn pinned_path() -> TluResult<PathBuf> {
+    Ok(app_dir()?.join(PINNED_FILE))
+}
+
+/// Persist the user's pinned registration list to local device storage.
+pub fn save_pinned_courses(items: &[PinnedCourse]) -> TluResult<()> {
+    let path = pinned_path()?;
+    let json = serde_json::to_string(items).map_err(|e| TluError::Storage(e.to_string()))?;
+    fs::write(path, json).map_err(|e| TluError::Storage(e.to_string()))
+}
+
+/// Load previously pinned classes from local device storage.
+pub fn load_pinned_courses() -> TluResult<Vec<PinnedCourse>> {
+    let path = pinned_path()?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| TluError::Storage(e.to_string()))?;
+    let items = serde_json::from_str::<Vec<PinnedCourse>>(&raw)
+        .map_err(|e| TluError::Storage(e.to_string()))?;
+    Ok(items)
+}
+

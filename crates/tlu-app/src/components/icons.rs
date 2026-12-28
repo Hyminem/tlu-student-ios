@@ -311,3 +311,40 @@ pub fn IconChevronRight(#[props(default = 18)] size: u32) -> Element {
         }
     }
 }
+
+#[component]
+pub fn IconBell(#[props(default = 18)] size: u32) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.9",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" }
+            path { d: "M13.73 21a2 2 0 0 1-3.46 0" }
+        }
+    }
+}
+
+#[component]
+pub fn IconBookmark(#[props(default = 14)] size: u32, #[props(default = false)] filled: bool) -> Element {
+    let fill_val = if filled { "currentColor" } else { "none" };
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "{fill_val}",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            path { d: "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" }
+        }
+    }
+}
+

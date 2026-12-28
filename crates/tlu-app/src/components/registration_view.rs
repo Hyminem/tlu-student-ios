@@ -4,23 +4,24 @@ use tlu_core::{
     RegistrationClass, ScheduleConflict,
 };
 
-use crate::components::icons::{GeminiSparkle, IconAlert, IconRegister, IconSearch};
+use crate::components::icons::{
+    GeminiSparkle, IconAlert, IconBookmark, IconRegister, IconSearch,
+};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegFilter {
     All,
+    Pinned,
     Selected,
-    Queued,
     Available,
 }
 
 #[component]
 pub fn RegistrationView() -> Element {
-    let mut state = use_context::<AppState>();
+    let state = use_context::<AppState>();
     let mut search = use_signal(String::new);
     let mut filter = use_signal(|| RegFilter::All);
-    let mut show_rush_panel = use_signal(|| true);
 
     let semesters = state.semesters.read().clone();
     let selected_period_id = *state.selected_reg_period_id.read();
@@ -28,22 +29,12 @@ pub fn RegistrationView() -> Element {
     let enrolled_courses = state.courses.read().clone();
     let loading = *state.loading.read();
 
-    let queue_ids = state.reg_queue.read().clone();
-    let worker_running = *state.reg_worker_running.read();
-    let retry_interval = *state.reg_retry_interval_ms.read();
-    let watch_full = *state.reg_watch_full_slots.read();
-    let logs = state.reg_logs.read().clone();
-    let keep_alive = *state.keep_alive_active.read();
-    let last_ping = *state.last_ping_ms.read();
-    let mirrors = state.mirror_health.read().clone();
+    let pinned_list = state.pinned_courses.read().clone();
+    let hunt_running = *state.hunt_running.read();
+    let hunt_status = state.hunt_status.read().clone();
+    let hunt_logs = state.hunt_logs.read().clone();
     let cache_label = state.reg_cache_label.read().clone();
     let from_cache = *state.reg_from_offline_cache.read();
-    let active_host = state
-        .client
-        .read()
-        .base_url()
-        .replace("https://", "")
-        .replace("http://", "");
 
     let all_periods: Vec<(i64, String)> = semesters
         .iter()
@@ -57,7 +48,6 @@ pub fn RegistrationView() -> Element {
     let query = search.read().trim().to_lowercase();
     let active_filter = *filter.read();
 
-    // Classes already selected on server OR queued for registration (for conflict detection)
     let selected_classes: Vec<RegistrationClass> = reg_data
         .as_ref()
         .map(|d| {
@@ -70,183 +60,108 @@ pub fn RegistrationView() -> Element {
         })
         .unwrap_or_default();
 
-    let queued_classes: Vec<RegistrationClass> = reg_data
-        .as_ref()
-        .map(|d| {
-            d.subjects
-                .iter()
-                .flat_map(|s| s.classes.iter())
-                .filter(|c| queue_ids.contains(&c.id))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-
+    // Conflict baseline includes both already-registered and pinned classes
     let mut conflict_baseline: Vec<&RegistrationClass> = selected_classes.iter().collect();
-    for qc in &queued_classes {
-        if !conflict_baseline.iter().any(|x| x.id == qc.id) {
-            conflict_baseline.push(qc);
+    for p in &pinned_list {
+        if !conflict_baseline.iter().any(|x| x.id == p.class.id) {
+            conflict_baseline.push(&p.class);
         }
     }
 
+    let pinned_credits: u32 = pinned_list.iter().map(|p| p.class.credits as u32).sum();
     let total_selected_credits: u32 = selected_classes.iter().map(|c| c.credits as u32).sum();
-    let panel_open = *show_rush_panel.read();
 
     rsx! {
         // ====================================================================
-        // Chế độ Chống nghẽn (Giờ G) — Gemini Hero Panel
+        // Danh sách môn đã ghim + 1 chạm Săn môn tự động tối ưu (Zero-config)
         // ====================================================================
-        div { class: "gm-hero", style: "padding: 16px;",
-            div {
-                class: "row",
-                style: "cursor: pointer;",
-                onclick: move |_| show_rush_panel.set(!panel_open),
+        div { class: "gm-hero", style: "padding: 18px;",
+            div { class: "row",
                 div {
                     div { class: "gm-hero-eyebrow",
                         GeminiSparkle { size: 15 }
-                        "Chế độ Chống nghẽn (Giờ cao điểm)"
+                        "Danh sách ghim & Săn môn tự động"
                     }
-                    div { class: "muted", style: "font-size: 12px; margin-top: 3px;",
-                        "Server: {active_host}"
-                        if let Some(ms) = last_ping {
-                            " • {ms}ms"
-                        }
-                        if let Some(ref lbl) = cache_label {
-                            " • Cache: {lbl}"
+                    div { class: "muted", style: "font-size: 12.5px; margin-top: 4px;",
+                        if pinned_list.is_empty() {
+                            "Ghim sẵn các lớp mở từ hôm trước để săn môn ngay khi mở cổng."
+                        } else {
+                            "Đã ghim {pinned_list.len()} lớp ({pinned_credits} TC) • tự chọn server nhanh & chống nghẽn"
                         }
                     }
                 }
-                span { class: if worker_running { "pill pill-green" } else { "pill pill-blue" },
-                    if worker_running { "Đang chạy" } else if panel_open { "Thu gọn" } else { "Mở rộng" }
+                if hunt_running {
+                    span { class: "pill pill-green", "Đang săn" }
+                } else if !pinned_list.is_empty() {
+                    span { class: "pill pill-blue", "{pinned_list.len()} môn" }
                 }
             }
 
             if from_cache {
                 div { class: "banner banner-info", style: "margin-top: 10px; font-size: 12.5px;",
-                    "Máy chủ đang nghẽn — đang dùng danh sách lớp đã lưu offline để bạn vẫn gửi đăng ký trực tiếp."
+                    "Cổng trường đang nghẽn — app đang dùng danh sách lưu offline"
+                    if let Some(ref lbl) = cache_label {
+                        " ({lbl})"
+                    }
+                    " để săn trực tiếp."
                 }
             }
 
-            if panel_open {
-                // Quick server resilience tools: Ping mirrors + Keep-alive Pre-warm
+            if !pinned_list.is_empty() {
                 div { class: "row-wrap", style: "margin-top: 12px;",
-                    button {
-                        class: "chip",
-                        onclick: move |_| {
-                            spawn(async move {
-                                state.check_mirrors_and_pick_fastest().await;
-                            });
-                        },
-                        "Chọn server nhanh nhất"
-                    }
-                    button {
-                        class: if keep_alive { "chip active" } else { "chip" },
-                        onclick: move |_| {
-                            spawn(async move {
-                                state.run_keep_alive_loop().await;
-                            });
-                        },
-                        if keep_alive { "✓ Đang giữ ấm kết nối" } else { "Giữ kết nối (Pre-warm)" }
-                    }
-                    button {
-                        class: if watch_full { "chip active" } else { "chip" },
-                        onclick: move |_| state.reg_watch_full_slots.set(!watch_full),
-                        if watch_full { "✓ Tự canh lớp đầy mở slot" } else { "Canh lớp đầy mở slot" }
-                    }
-                }
-
-                // Mirror health results (if checked)
-                if !mirrors.is_empty() {
-                    div { class: "row-wrap", style: "margin-top: 8px;",
-                        for m in &mirrors {
-                            {
-                                let short_host = m.host.replace("https://", "");
-                                let pill_cls = if m.reachable { "pill pill-green" } else { "pill pill-red" };
-                                rsx! {
-                                    span { key: "{short_host}", class: "{pill_cls}", style: "font-size: 11px;",
-                                        "{short_host}: {m.detail}"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Queue status + retry interval + Start/Stop button
-                div { class: "divider-item", style: "margin-top: 12px;",
-                    div { class: "row",
-                        div {
-                            div { style: "font-weight: 600; font-size: 13.5px;",
-                                "Hàng đợi tự gửi lại ({queued_classes.len()} lớp)"
-                            }
-                            div { class: "muted", style: "font-size: 12px;",
-                                "Tự chuyển mirror & thử lại khi gặp 502/503/504/timeout"
-                            }
-                        }
-                        div { class: "row-wrap",
-                            for (lbl, ms) in [("1.5s", 1500u64), ("2s", 2000u64), ("4s", 4000u64)] {
+                    for p in &pinned_list {
+                        {
+                            let pid = p.class.id;
+                            let pcode = if !p.class.display_code.is_empty() {
+                                &p.class.display_code
+                            } else {
+                                &p.class.code
+                            };
+                            rsx! {
                                 button {
-                                    key: "iv-{ms}",
-                                    class: if retry_interval == ms { "chip active" } else { "chip" },
-                                    style: "padding: 4px 9px; font-size: 11.5px;",
-                                    onclick: move |_| state.reg_retry_interval_ms.set(ms),
-                                    "{lbl}"
+                                    key: "pin-{pid}",
+                                    class: "pill pill-blue",
+                                    style: "border: none; cursor: pointer;",
+                                    onclick: move |_| state.unpin_class_by_id(pid),
+                                    "{p.class.subject_name} ({pcode}) ✕"
                                 }
                             }
-                        }
-                    }
-
-                    if !queued_classes.is_empty() {
-                        div { class: "row-wrap", style: "margin-top: 8px;",
-                            for qc in &queued_classes {
-                                {
-                                    let qid = qc.id;
-                                    let qcode = if !qc.display_code.is_empty() {
-                                        &qc.display_code
-                                    } else {
-                                        &qc.code
-                                    };
-                                    rsx! {
-                                        button {
-                                            key: "qchip-{qid}",
-                                            class: "pill pill-blue",
-                                            style: "border: none; cursor: pointer;",
-                                            onclick: move |_| state.toggle_queue_class(qid),
-                                            "{qc.subject_name} ({qcode}) ✕"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    button {
-                        class: if worker_running { "btn-secondary" } else { "btn-primary" },
-                        style: if worker_running {
-                            "margin-top: 10px; padding: 11px 16px; color: var(--red); border-color: var(--red-soft); background: var(--red-soft);"
-                        } else {
-                            "margin-top: 10px; padding: 11px 16px;"
-                        },
-                        onclick: move |_| {
-                            spawn(async move {
-                                state.start_or_stop_queue_worker().await;
-                            });
-                        },
-                        if worker_running {
-                            "Dừng gửi hàng đợi"
-                        } else {
-                            "Bắt đầu gửi hàng đợi ({queued_classes.len()} lớp)"
                         }
                     }
                 }
+            }
 
-                // Live activity log
-                if !logs.is_empty() {
-                    div {
-                        style: "margin-top: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; max-height: 120px; overflow-y: auto; font-size: 11.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 4px;",
-                        for (idx, line) in logs.iter().enumerate() {
-                            div { key: "log-{idx}", "{line}" }
-                        }
+            button {
+                class: if hunt_running { "btn-secondary" } else { "btn-primary" },
+                disabled: !hunt_running && pinned_list.is_empty(),
+                style: if hunt_running {
+                    "margin-top: 14px; color: var(--red); border-color: var(--red-soft); background: var(--red-soft);"
+                } else {
+                    "margin-top: 14px;"
+                },
+                onclick: move |_| {
+                    spawn(async move {
+                        state.start_or_stop_auto_hunt().await;
+                    });
+                },
+                if hunt_running {
+                    "Dừng săn môn"
+                } else {
+                    "Bắt đầu săn môn ({pinned_list.len()} lớp đã ghim)"
+                }
+            }
+
+            if let Some(ref status_line) = hunt_status {
+                div { class: "muted", style: "margin-top: 10px; font-size: 12.5px; color: var(--text-2);",
+                    "{status_line}"
+                }
+            }
+
+            if !hunt_logs.is_empty() {
+                div {
+                    style: "margin-top: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; max-height: 112px; overflow-y: auto; font-size: 11.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 4px;",
+                    for (idx, line) in hunt_logs.iter().enumerate() {
+                        div { key: "hlog-{idx}", "{line}" }
                     }
                 }
             }
@@ -254,9 +169,9 @@ pub fn RegistrationView() -> Element {
 
         // Summary bar
         div { class: "row", style: "padding: 0 4px;",
-            span { class: "section-label", style: "padding: 0;", "Đăng ký học phần" }
+            span { class: "section-label", style: "padding: 0;", "Các lớp học phần mở" }
             span { class: "pill pill-blue",
-                "{selected_classes.len()} môn đã ĐK • {total_selected_credits} TC"
+                "Đã ĐK: {selected_classes.len()} môn • {total_selected_credits} TC"
             }
         }
 
@@ -291,7 +206,7 @@ pub fn RegistrationView() -> Element {
             input {
                 class: "gm-search-input",
                 r#type: "search",
-                placeholder: "Tìm tên môn học hoặc mã lớp...",
+                placeholder: "Tìm tên môn học hoặc mã lớp để ghim...",
                 value: "{search}",
                 oninput: move |e| search.set(e.value()),
             }
@@ -304,9 +219,9 @@ pub fn RegistrationView() -> Element {
                 "Tất cả"
             }
             button {
-                class: if active_filter == RegFilter::Queued { "chip active" } else { "chip" },
-                onclick: move |_| filter.set(RegFilter::Queued),
-                "Hàng đợi ({queued_classes.len()})"
+                class: if active_filter == RegFilter::Pinned { "chip active" } else { "chip" },
+                onclick: move |_| filter.set(RegFilter::Pinned),
+                "Đã ghim ({pinned_list.len()})"
             }
             button {
                 class: if active_filter == RegFilter::Selected { "chip active" } else { "chip" },
@@ -325,10 +240,10 @@ pub fn RegistrationView() -> Element {
                 div { class: "card empty-state",
                     IconRegister { size: 32 }
                     div { style: "font-weight: 600; color: var(--text); font-size: 16px;",
-                        "Chưa có đợt đăng ký đang mở"
+                        "Chưa có danh sách lớp mở"
                     }
                     div { class: "muted",
-                        "Hãy tải danh sách môn trước giờ mở cổng để app tự lưu cache offline phòng khi trường nghẽn."
+                        "Khi trường mở xem danh sách lớp từ hôm trước, mở tab này để ghim sẵn các môn cần săn."
                     }
                 }
             },
@@ -343,11 +258,11 @@ pub fn RegistrationView() -> Element {
                                     || subject.subject_name.to_lowercase().contains(&query)
                                     || cls.code.to_lowercase().contains(&query)
                                     || cls.display_code.to_lowercase().contains(&query);
-                                let in_queue = queue_ids.contains(&cls.id);
+                                let is_pinned = pinned_list.iter().any(|p| p.class.id == cls.id);
                                 let matches_filter = match active_filter {
                                     RegFilter::All => true,
+                                    RegFilter::Pinned => is_pinned,
                                     RegFilter::Selected => cls.is_selected,
-                                    RegFilter::Queued => in_queue,
                                     RegFilter::Available => !cls.is_full && !cls.is_selected,
                                 };
                                 matches_query && matches_filter
@@ -377,9 +292,10 @@ pub fn RegistrationView() -> Element {
                                             }
                                             let has_conflict = !conflicts.is_empty() || cls.is_overlap_server;
                                             let cls_id = cls.id;
+                                            let cls_clone = cls.clone();
                                             let is_selected = cls.is_selected;
                                             let is_full = cls.is_full;
-                                            let in_queue = queue_ids.contains(&cls_id);
+                                            let is_pinned = pinned_list.iter().any(|p| p.class.id == cls_id);
                                             let label_code = if !cls.display_code.is_empty() {
                                                 &cls.display_code
                                             } else {
@@ -420,10 +336,11 @@ pub fn RegistrationView() -> Element {
                                                         div { class: "row-wrap", style: "justify-content: flex-end;",
                                                             if !is_selected {
                                                                 button {
-                                                                    class: if in_queue { "chip active" } else { "chip" },
-                                                                    style: "padding: 7px 11px; font-size: 12px;",
-                                                                    onclick: move |_| state.toggle_queue_class(cls_id),
-                                                                    if in_queue { "✓ Hàng đợi" } else if is_full { "+ Canh slot" } else { "+ Hàng đợi" }
+                                                                    class: if is_pinned { "chip active" } else { "chip" },
+                                                                    style: "padding: 7px 12px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 5px;",
+                                                                    onclick: move |_| state.toggle_pin_class(selected_period_id, cls_clone.clone()),
+                                                                    IconBookmark { size: 13, filled: is_pinned }
+                                                                    if is_pinned { "Đã ghim" } else { "Ghim" }
                                                                 }
                                                             }
 
@@ -438,16 +355,16 @@ pub fn RegistrationView() -> Element {
                                                                     },
                                                                     "Hủy"
                                                                 }
-                                                            } else {
+                                                            } else if !is_full {
                                                                 button {
-                                                                    class: if is_full { "btn-sm disabled" } else { "btn-sm register" },
-                                                                    disabled: loading || is_full,
+                                                                    class: "btn-sm register",
+                                                                    disabled: loading,
                                                                     onclick: move |_| {
                                                                         spawn(async move {
                                                                             state.toggle_register_class(cls_id, false).await;
                                                                         });
                                                                     },
-                                                                    if is_full { "Hết chỗ" } else { "Đăng ký" }
+                                                                    "ĐK ngay"
                                                                 }
                                                             }
                                                         }

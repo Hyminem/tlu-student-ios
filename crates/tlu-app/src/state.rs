@@ -3,11 +3,13 @@ use std::time::Duration;
 use chrono::{FixedOffset, TimeZone, Utc};
 use dioxus::prelude::*;
 use tlu_core::{
-    academic_week_for_date, backoff_delay_ms, build_demo_dataset, client::flatten_semesters,
-    is_retryable_error, pick_main_exam_period, pick_main_register_period, storage, today_vn,
-    CourseHour, EducationProgramProgress, EnrolledCourse, ExamPeriod, ExamRoom, HostHealth,
-    RegistrationPeriodData, SavedSession, Semester, StudentMark, StudentUser, TluClient, TluError,
-    TuitionSummary, DEFAULT_TLU_BASE_URL,
+    academic_week_for_date, backoff_delay_ms, build_upcoming_reminders, client::flatten_semesters,
+    is_retryable_error, pick_main_exam_period, pick_main_register_period,
+    request_ios_notification_permission, schedule_test_notification_in_5s, storage,
+    sync_ios_notifications, today_vn, CourseHour, EducationProgramProgress, EnrolledCourse,
+    ExamPeriod, ExamRoom, PinnedCourse, RegistrationClass, RegistrationPeriodData, SavedSession,
+    ScheduledReminder, Semester, StudentMark, StudentUser, TluClient, TluError, TuitionSummary,
+    DEFAULT_TLU_BASE_URL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +29,10 @@ pub enum ScheduleMode {
 
 fn vn_time_now() -> String {
     let offset = FixedOffset::east_opt(7 * 3600).expect("UTC+7");
-    Utc::now().with_timezone(&offset).format("%H:%M:%S").to_string()
+    Utc::now()
+        .with_timezone(&offset)
+        .format("%H:%M:%S")
+        .to_string()
 }
 
 fn format_cache_time(ms: i64) -> String {
@@ -42,13 +47,12 @@ fn format_cache_time(ms: i64) -> String {
 #[derive(Clone, Copy)]
 pub struct AppState {
     pub is_authenticated: Signal<bool>,
-    pub is_demo_mode: Signal<bool>,
     pub active_tab: Signal<AppTab>,
     pub schedule_mode: Signal<ScheduleMode>,
 
     pub client: Signal<TluClient>,
     pub user: Signal<Option<StudentUser>>,
-    /// Kept strictly in memory (never saved to disk) for silent auto-reauth if TLU drops token mid-rush.
+    /// Kept strictly in memory (never written to disk) for silent auto-reauth if TLU drops token mid-rush.
     pub session_credentials: Signal<Option<(String, String)>>,
 
     pub semesters: Signal<Vec<Semester>>,
@@ -71,15 +75,16 @@ pub struct AppState {
     pub reg_cache_label: Signal<Option<String>>,
     pub reg_from_offline_cache: Signal<bool>,
 
-    // Congestion-resilience & auto-retry queue state
-    pub reg_queue: Signal<Vec<i64>>,
-    pub reg_worker_running: Signal<bool>,
-    pub reg_retry_interval_ms: Signal<u64>,
-    pub reg_watch_full_slots: Signal<bool>,
-    pub reg_logs: Signal<Vec<String>>,
-    pub keep_alive_active: Signal<bool>,
-    pub last_ping_ms: Signal<Option<u64>>,
-    pub mirror_health: Signal<Vec<HostHealth>>,
+    // Zero-config pinned list & sequential retry-only-on-error course hunter
+    pub pinned_courses: Signal<Vec<PinnedCourse>>,
+    pub hunt_running: Signal<bool>,
+    pub hunt_status: Signal<Option<String>>,
+    pub hunt_logs: Signal<Vec<String>>,
+
+    // iOS Local Notifications (3 days before exam, 30 min before class)
+    pub notifications_enabled: Signal<bool>,
+    pub scheduled_reminders: Signal<Vec<ScheduledReminder>>,
+    pub show_notifications_panel: Signal<bool>,
 
     pub loading: Signal<bool>,
     pub dark_mode: Signal<bool>,
@@ -106,9 +111,10 @@ impl AppState {
             initial_reg = Some(cached.data);
         }
 
+        let initial_pinned = storage::load_pinned_courses().unwrap_or_default();
+
         Self {
             is_authenticated: use_signal(|| is_auth),
-            is_demo_mode: use_signal(|| false),
             active_tab: use_signal(|| AppTab::Schedule),
             schedule_mode: use_signal(|| ScheduleMode::Today),
             client: use_signal(|| initial_client),
@@ -130,14 +136,13 @@ impl AppState {
             registration: use_signal(|| initial_reg),
             reg_cache_label: use_signal(|| initial_cache_label),
             reg_from_offline_cache: use_signal(|| false),
-            reg_queue: use_signal(Vec::new),
-            reg_worker_running: use_signal(|| false),
-            reg_retry_interval_ms: use_signal(|| 2000),
-            reg_watch_full_slots: use_signal(|| true),
-            reg_logs: use_signal(Vec::new),
-            keep_alive_active: use_signal(|| false),
-            last_ping_ms: use_signal(|| None),
-            mirror_health: use_signal(Vec::new),
+            pinned_courses: use_signal(|| initial_pinned),
+            hunt_running: use_signal(|| false),
+            hunt_status: use_signal(|| None),
+            hunt_logs: use_signal(Vec::new),
+            notifications_enabled: use_signal(|| true),
+            scheduled_reminders: use_signal(Vec::new),
+            show_notifications_panel: use_signal(|| false),
             loading: use_signal(|| false),
             dark_mode: use_signal(|| true),
             error_banner: use_signal(|| None),
@@ -145,26 +150,9 @@ impl AppState {
         }
     }
 
-    pub fn push_reg_log(mut self, msg: impl Into<String>) {
-        let entry = format!("[{}] {}", vn_time_now(), msg.into());
-        let mut logs = self.reg_logs.write();
-        logs.insert(0, entry);
-        if logs.len() > 25 {
-            logs.truncate(25);
-        }
-    }
-
-    pub fn toggle_queue_class(mut self, class_id: i64) {
-        let mut q = self.reg_queue.write();
-        if let Some(pos) = q.iter().position(|&id| id == class_id) {
-            q.remove(pos);
-        } else {
-            q.push(class_id);
-        }
-    }
-
-    pub fn load_demo(mut self) {
-        let demo = build_demo_dataset();
+    #[cfg(test)]
+    pub fn load_test_fixture(mut self) {
+        let demo = tlu_core::build_demo_dataset();
         let current_sem = demo.semesters.first().cloned();
         let sem_id = current_sem.as_ref().map(|s| s.id).unwrap_or(0);
         let week = current_sem
@@ -180,7 +168,6 @@ impl AppState {
             .map(|p| p.id)
             .unwrap_or(0);
 
-        self.is_demo_mode.set(true);
         self.is_authenticated.set(true);
         self.user.set(Some(demo.user));
         self.semesters.set(demo.semesters);
@@ -197,22 +184,86 @@ impl AppState {
         self.education_program.set(Some(demo.education_program));
         self.selected_reg_period_id.set(reg_period_id);
         self.registration.set(Some(demo.registration));
-        self.reg_cache_label.set(Some("Demo offline".to_string()));
-        self.reg_from_offline_cache.set(false);
-        self.reg_queue.set(Vec::new());
-        self.reg_worker_running.set(false);
-        self.reg_logs.set(Vec::new());
-        self.error_banner.set(None);
+        self.sync_notifications();
+    }
+
+    pub fn push_hunt_log(mut self, msg: impl Into<String>) {
+        let entry = format!("[{}] {}", vn_time_now(), msg.into());
+        let mut logs = self.hunt_logs.write();
+        logs.insert(0, entry);
+        if logs.len() > 20 {
+            logs.truncate(20);
+        }
+    }
+
+    /// Pin or unpin a class for course registration, persisted immediately to iPhone storage
+    /// so classes pinned the day before survive restarts and portal outages.
+    pub fn toggle_pin_class(mut self, period_id: i64, class: RegistrationClass) {
+        let mut list = self.pinned_courses.write();
+        if let Some(pos) = list.iter().position(|p| p.class.id == class.id) {
+            list.remove(pos);
+        } else {
+            list.push(PinnedCourse { period_id, class });
+        }
+        let _ = storage::save_pinned_courses(&list);
+    }
+
+    pub fn unpin_class_by_id(mut self, class_id: i64) {
+        let mut list = self.pinned_courses.write();
+        list.retain(|p| p.class.id != class_id);
+        let _ = storage::save_pinned_courses(&list);
+    }
+
+    /// Recompute and sync native iOS local notifications (3 days before exam, 30 min before class).
+    pub fn sync_notifications(mut self) {
+        if !*self.notifications_enabled.read() {
+            sync_ios_notifications(&[]);
+            self.scheduled_reminders.set(Vec::new());
+            return;
+        }
+
+        request_ios_notification_permission();
+        let sem_id = *self.selected_semester_id.read();
+        let semesters = self.semesters.read().clone();
+        let current_sem = semesters
+            .iter()
+            .find(|s| s.id == sem_id)
+            .or_else(|| semesters.first());
+        let courses = self.courses.read().clone();
+        let hours = self.course_hours.read().clone();
+        let exams = self.exam_rooms.read().clone();
+
+        let reminders =
+            build_upcoming_reminders(Utc::now(), current_sem, &courses, &hours, &exams);
+        let _ = sync_ios_notifications(&reminders);
+        self.scheduled_reminders.set(reminders);
+    }
+
+    pub fn toggle_notifications(mut self) {
+        let next = !*self.notifications_enabled.read();
+        self.notifications_enabled.set(next);
+        self.sync_notifications();
+        if next {
+            let cnt = self.scheduled_reminders.read().len();
+            self.toast_message.set(Some(format!(
+                "Đã bật thông báo ({cnt} lời nhắc: lịch thi -3 ngày, lịch học -30 phút)"
+            )));
+        } else {
+            self.toast_message
+                .set(Some("Đã tắt thông báo lịch học & lịch thi".to_string()));
+        }
+    }
+
+    pub fn send_test_notification(mut self) {
+        schedule_test_notification_in_5s();
         self.toast_message
-            .set(Some("Đang chạy chế độ Demo (dữ liệu mẫu TLU)".to_string()));
+            .set(Some("Đã hẹn thông báo thử — sẽ hiện sau 5 giây!".to_string()));
     }
 
     pub fn logout(mut self) {
         let _ = storage::clear_session();
-        self.reg_worker_running.set(false);
-        self.keep_alive_active.set(false);
+        self.hunt_running.set(false);
         self.is_authenticated.set(false);
-        self.is_demo_mode.set(false);
         self.user.set(None);
         self.session_credentials.set(None);
         self.client.set(TluClient::default());
@@ -224,8 +275,8 @@ impl AppState {
         self.grades.set(Vec::new());
         self.education_program.set(None);
         self.registration.set(None);
-        self.reg_queue.set(Vec::new());
-        self.reg_logs.set(Vec::new());
+        self.hunt_status.set(None);
+        self.hunt_logs.set(Vec::new());
         self.error_banner.set(None);
         self.toast_message.set(None);
     }
@@ -254,7 +305,6 @@ impl AppState {
                         .set(Some((username.clone(), password.clone())));
                     self.client.set(cli);
                     self.user.set(Some(profile));
-                    self.is_demo_mode.set(false);
                     self.is_authenticated.set(true);
                     self.refresh_all().await;
                 }
@@ -269,7 +319,7 @@ impl AppState {
         self.loading.set(false);
     }
 
-    /// Try silently renewing the OAuth token in memory if TLU expired the session during congestion.
+    /// Silently renew OAuth token in RAM if TLU drops session mid-registration.
     pub async fn try_silent_reauth(mut self) -> bool {
         let Some((u, p)) = self.session_credentials.read().clone() else {
             return false;
@@ -284,23 +334,18 @@ impl AppState {
                 });
             }
             self.client.set(cli);
-            self.push_reg_log("↻ Tự động gia hạn token thành công");
+            self.push_hunt_log("Tự động gia hạn phiên thành công");
             return true;
         }
         false
     }
 
     pub async fn refresh_all(mut self) {
-        if *self.is_demo_mode.read() {
-            self.load_demo();
-            return;
-        }
         self.loading.set(true);
         self.error_banner.set(None);
 
         let cli = self.client.read().clone();
 
-        // 1. Semesters & Course hours (auto-select current semester)
         let current_sem = cli.get_current_semester().await.ok();
         let years = cli.get_school_years().await.unwrap_or_default();
         let mut sems = flatten_semesters(&years);
@@ -332,10 +377,8 @@ impl AppState {
                 Err(e) => self.error_banner.set(Some(e.to_string())),
             }
 
-            // Exams: auto semester, default exam period = "Học kỳ chính"
             self.load_exams_for_semester(sem_id).await;
 
-            // Registration: default to main semester period
             if let Some(period) = pick_main_register_period(&sem.register_periods) {
                 self.selected_reg_period_id.set(period.id);
                 self.load_registration_for_period(period.id).await;
@@ -358,6 +401,7 @@ impl AppState {
             self.education_program.set(Some(prog));
         }
 
+        self.sync_notifications();
         self.loading.set(false);
     }
 
@@ -374,10 +418,6 @@ impl AppState {
                 .set(academic_week_for_date(&sem, today_vn()));
         }
 
-        if *self.is_demo_mode.read() {
-            return;
-        }
-
         self.loading.set(true);
         let cli = self.client.read().clone();
         match cli.get_schedule(semester_id).await {
@@ -385,17 +425,14 @@ impl AppState {
             Err(e) => self.error_banner.set(Some(e.to_string())),
         }
         self.load_exams_for_semester(semester_id).await;
+        self.sync_notifications();
         self.loading.set(false);
     }
 
     pub async fn load_exams_for_semester(mut self, semester_id: i64) {
-        if *self.is_demo_mode.read() {
-            return;
-        }
         let cli = self.client.read().clone();
         match cli.get_exam_periods(semester_id).await {
             Ok(periods) => {
-                // Default to "Học kỳ chính" instead of English/supplementary periods
                 let picked_id = pick_main_exam_period(&periods).map(|p| p.id).unwrap_or(0);
                 self.exam_periods.set(periods);
                 self.selected_exam_period_id.set(picked_id);
@@ -403,6 +440,7 @@ impl AppState {
                     let round = *self.selected_exam_round.read();
                     if let Ok(rooms) = cli.get_exam_rooms(semester_id, picked_id, round).await {
                         self.exam_rooms.set(rooms);
+                        self.sync_notifications();
                     }
                 } else {
                     self.exam_rooms.set(Vec::new());
@@ -418,14 +456,14 @@ impl AppState {
     pub async fn load_exam_rooms(mut self, period_id: i64, round: u8) {
         self.selected_exam_period_id.set(period_id);
         self.selected_exam_round.set(round);
-        if *self.is_demo_mode.read() {
-            return;
-        }
         let sem_id = *self.selected_semester_id.read();
         let cli = self.client.read().clone();
         self.loading.set(true);
         match cli.get_exam_rooms(sem_id, period_id, round).await {
-            Ok(rooms) => self.exam_rooms.set(rooms),
+            Ok(rooms) => {
+                self.exam_rooms.set(rooms);
+                self.sync_notifications();
+            }
             Err(e) => self.error_banner.set(Some(e.to_string())),
         }
         self.loading.set(false);
@@ -433,9 +471,6 @@ impl AppState {
 
     pub async fn load_registration_for_period(mut self, period_id: i64) {
         self.selected_reg_period_id.set(period_id);
-        if *self.is_demo_mode.read() {
-            return;
-        }
         let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
             return;
         };
@@ -451,17 +486,13 @@ impl AppState {
                 self.registration.set(Some(data));
             }
             Err(e) => {
-                // Fallback to offline cache if server is congested during rush hour!
                 if let Ok(Some(cached)) = storage::load_registration_cache(Some(period_id))
                     .or_else(|_| storage::load_registration_cache(None))
                 {
                     let label = format_cache_time(cached.saved_at_ms);
-                    self.reg_cache_label.set(Some(label.clone()));
+                    self.reg_cache_label.set(Some(label));
                     self.reg_from_offline_cache.set(true);
                     self.registration.set(Some(cached.data));
-                    self.push_reg_log(format!(
-                        "⚠ Máy chủ nghẽn → dùng cache offline ({label}) để giữ danh sách lớp"
-                    ));
                 } else {
                     self.registration.set(None);
                     self.error_banner.set(Some(e.to_string()));
@@ -471,194 +502,91 @@ impl AppState {
         self.loading.set(false);
     }
 
-    pub async fn check_mirrors_and_pick_fastest(mut self) {
-        if *self.is_demo_mode.read() {
-            self.mirror_health.set(vec![
-                HostHealth {
-                    host: "https://sinhvien1.tlu.edu.vn".to_string(),
-                    reachable: true,
-                    latency_ms: Some(92),
-                    detail: "Ổn định (92ms)".to_string(),
-                },
-                HostHealth {
-                    host: "https://svbackup.tlu.edu.vn".to_string(),
-                    reachable: true,
-                    latency_ms: Some(148),
-                    detail: "Ổn định (148ms)".to_string(),
-                },
-            ]);
-            self.last_ping_ms.set(Some(92));
+    /// Strict sequential, wait-for-response course hunter:
+    /// - Sends strictly 1 `POST add-register` request at a time and awaits its full response
+    ///   (never overlaps or duplicates requests, avoiding server congestion & package resets).
+    /// - ONLY retries a course when the server actually returns an error; on success it immediately
+    ///   commits the class and moves on to the next pinned course.
+    /// - Rotates mirror ONLY after a network/5xx error response, and silently re-authenticates on 401.
+    pub async fn start_or_stop_auto_hunt(mut self) {
+        if *self.hunt_running.read() {
+            self.hunt_running.set(false);
+            self.hunt_status.set(Some("Đã dừng săn môn".to_string()));
+            self.push_hunt_log("Đã dừng săn môn theo yêu cầu");
             return;
         }
 
-        self.push_reg_log("Đang đo độ trễ các máy chủ TLU...");
-        let cli = self.client.read().clone();
-        let results = cli.ping_mirrors().await;
-        if let Some(fastest) = results
-            .iter()
-            .filter(|h| h.reachable)
-            .min_by_key(|h| h.latency_ms.unwrap_or(u64::MAX))
-        {
-            self.client.write().set_base_url(fastest.host.clone());
-            self.last_ping_ms.set(fastest.latency_ms);
-            self.push_reg_log(format!(
-                "✓ Đã chọn máy chủ nhanh nhất: {} ({})",
-                fastest.host.replace("https://", ""),
-                fastest.detail
+        if self.pinned_courses.read().is_empty() {
+            self.toast_message.set(Some(
+                "Hãy bấm \"Ghim\" ở các lớp muốn đăng ký trước khi săn môn.".to_string(),
             ));
-        } else {
-            self.push_reg_log("⚠ Tất cả máy chủ đang phản hồi chậm / nghẽn");
-        }
-        self.mirror_health.set(results);
-    }
-
-    pub async fn run_keep_alive_loop(mut self) {
-        if *self.keep_alive_active.read() {
-            self.keep_alive_active.set(false);
-            self.push_reg_log("Đã tắt chế độ Giữ kết nối (Pre-warm)");
-            return;
-        }
-        self.keep_alive_active.set(true);
-        self.push_reg_log("✓ Bật Giữ kết nối (ping mỗi 45s giữ ấm TLS & token)");
-
-        while *self.keep_alive_active.read() {
-            if *self.is_demo_mode.read() {
-                self.last_ping_ms.set(Some(88));
-            } else {
-                let cli = self.client.read().clone();
-                match cli.keep_alive().await {
-                    Ok(ms) => {
-                        self.last_ping_ms.set(Some(ms));
-                        self.push_reg_log(format!("✓ Kết nối ấm ({ms}ms)"));
-                    }
-                    Err(TluError::SessionExpired) => {
-                        self.push_reg_log("⚠ Phiên hết hạn, đang tự gia hạn...");
-                        let _ = self.try_silent_reauth().await;
-                    }
-                    Err(_) => {
-                        self.last_ping_ms.set(None);
-                        self.push_reg_log("⚠ Ping chậm / nghẽn mạng — sẽ thử lại sau 45s");
-                    }
-                }
-            }
-
-            // Sleep in small ticks so Stop responds immediately
-            for _ in 0..45 {
-                if !*self.keep_alive_active.read() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
-
-    /// Congestion-resilient auto-retry queue worker:
-    /// Submits queued courses politely with jitter, automatic mirror failover,
-    /// silent token renewal on 401, and optional full-slot watching.
-    pub async fn start_or_stop_queue_worker(mut self) {
-        if *self.reg_worker_running.read() {
-            self.reg_worker_running.set(false);
-            self.push_reg_log("⏹ Đã dừng hàng đợi đăng ký theo yêu cầu");
             return;
         }
 
-        if self.reg_queue.read().is_empty() {
-            self.toast_message
-                .set(Some("Hãy bấm \"+ Hàng đợi\" ở các lớp muốn đăng ký trước.".to_string()));
+        let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
+            self.error_banner
+                .set(Some("Chưa có thông tin sinh viên.".to_string()));
             return;
-        }
+        };
 
-        self.reg_worker_running.set(true);
-        self.push_reg_log("▶ Bắt đầu gửi hàng đợi (Chế độ Chống nghẽn)");
+        self.hunt_running.set(true);
+        self.hunt_status
+            .set(Some("Đang bắt đầu gửi danh sách môn đã ghim...".to_string()));
+        self.push_hunt_log("Bắt đầu săn môn tuần tự (chỉ gửi lại khi server báo lỗi)");
 
         let mut round_no: u32 = 0;
+        let mut consecutive_errors: u32 = 0;
 
-        while *self.reg_worker_running.read() {
-            let queue_snapshot = self.reg_queue.read().clone();
-            if queue_snapshot.is_empty() {
-                self.push_reg_log("✓ Đã hoàn tất toàn bộ hàng đợi đăng ký!");
+        while *self.hunt_running.read() {
+            let pinned_snapshot = self.pinned_courses.read().clone();
+            if pinned_snapshot.is_empty() {
+                self.hunt_status
+                    .set(Some("Hoàn tất! Đã đăng ký đủ tất cả môn đã ghim.".to_string()));
+                self.push_hunt_log("Hoàn tất săn toàn bộ danh sách môn đã ghim!");
                 self.toast_message
-                    .set(Some("Đã đăng ký xong toàn bộ các lớp trong hàng đợi!".to_string()));
+                    .set(Some("Đã săn thành công toàn bộ môn đã ghim!".to_string()));
                 break;
             }
 
             round_no += 1;
-            let period_id = *self.selected_reg_period_id.read();
-            let watch_full = *self.reg_watch_full_slots.read();
+            let active_period_id = *self.selected_reg_period_id.read();
+            let mut any_error_to_retry = false;
+            let mut only_full_errors = true;
 
-            // Demo mode simulation
-            if *self.is_demo_mode.read() {
-                let first_id = queue_snapshot[0];
-                self.toggle_register_class(first_id, false).await;
-                self.reg_queue.write().retain(|&id| id != first_id);
-                self.push_reg_log(format!("✓ Vòng #{round_no}: Đăng ký thành công lớp #{first_id} (Demo)"));
-                tokio::time::sleep(Duration::from_millis(600)).await;
-                continue;
-            }
-
-            let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
-                self.push_reg_log("✕ Chưa có thông tin sinh viên.");
-                break;
-            };
-
-            // If watching full slots, refresh registration data periodically to detect open slots
-            if watch_full && round_no > 1 {
-                let cli = self.client.read().clone();
-                if let Ok(fresh) = cli.get_registration_data(person_id, period_id).await {
-                    let _ = storage::save_registration_cache(&fresh);
-                    self.reg_from_offline_cache.set(false);
-                    self.registration.set(Some(fresh));
-                }
-            }
-
-            let mut had_retryable = false;
-
-            for class_id in queue_snapshot {
-                if !*self.reg_worker_running.read() {
+            for pinned in pinned_snapshot {
+                if !*self.hunt_running.read() {
                     break;
                 }
 
-                let target_cls = self.registration.read().as_ref().and_then(|d| {
-                    d.subjects
-                        .iter()
-                        .flat_map(|s| s.classes.iter())
-                        .find(|c| c.id == class_id)
-                        .cloned()
-                });
-
-                let Some(cls) = target_cls else {
-                    self.reg_queue.write().retain(|&id| id != class_id);
-                    continue;
+                let cls = pinned.class.clone();
+                let period_id = if pinned.period_id != 0 {
+                    pinned.period_id
+                } else {
+                    active_period_id
                 };
 
-                if cls.is_selected {
-                    self.reg_queue.write().retain(|&id| id != class_id);
-                    self.push_reg_log(format!("✓ {} đã có trong danh sách đã đăng ký", cls.code));
-                    continue;
-                }
+                self.hunt_status.set(Some(format!(
+                    "Vòng #{round_no}: đang gửi {} (đợi phản hồi)...",
+                    cls.subject_name
+                )));
 
-                if cls.is_full && watch_full {
-                    self.push_reg_log(format!(
-                        "⏳ Vòng #{round_no}: {} đang đầy ({}/{}), tiếp tục canh slot...",
-                        cls.code, cls.number_student, cls.max_student
-                    ));
-                    had_retryable = true;
-                    continue;
-                }
-
+                // Strictly 1 single POST in-flight — await full server response before doing anything else!
                 let cli = self.client.read().clone();
                 match cli
-                    .register_course_fast(person_id, period_id, &cls.raw_json)
+                    .register_course_single_attempt(person_id, period_id, &cls.raw_json)
                     .await
                 {
                     Ok(res) => {
-                        self.reg_queue.write().retain(|&id| id != class_id);
-                        self.push_reg_log(format!("✓ {} THÀNH CÔNG: {}", cls.code, res.message));
-                        // Mark selected locally immediately
+                        consecutive_errors = 0;
+                        self.unpin_class_by_id(cls.id);
+                        self.push_hunt_log(format!(
+                            "✓ {} THÀNH CÔNG: {}",
+                            cls.subject_name, res.message
+                        ));
                         if let Some(ref mut data) = *self.registration.write() {
                             for s in &mut data.subjects {
                                 for c in &mut s.classes {
-                                    if c.id == class_id {
+                                    if c.id == cls.id {
                                         c.is_selected = true;
                                         c.number_student += 1;
                                     }
@@ -667,80 +595,106 @@ impl AppState {
                         }
                     }
                     Err(TluError::SessionExpired) => {
-                        self.push_reg_log("⚠ 401 hết phiên — đang tự đăng nhập lại...");
-                        if self.try_silent_reauth().await {
-                            had_retryable = true;
-                        } else {
-                            self.push_reg_log("✕ Không thể tự gia hạn phiên. Vui lòng đăng nhập lại.");
-                            self.reg_worker_running.set(false);
+                        any_error_to_retry = true;
+                        only_full_errors = false;
+                        self.push_hunt_log("Phiên hết hạn (401) — đang tự gia hạn...");
+                        if !self.try_silent_reauth().await {
+                            self.push_hunt_log("Không thể tự gia hạn phiên. Hãy đăng nhập lại.");
+                            self.hunt_running.set(false);
                             break;
                         }
                     }
                     Err(e) => {
-                        if is_retryable_error(&e) || watch_full {
-                            had_retryable = true;
-                            self.push_reg_log(format!(
-                                "↻ Vòng #{round_no} ({}): {} — sẽ thử lại",
+                        let msg_l = e.to_string().to_lowercase();
+                        let is_full_err = msg_l.contains("đầy")
+                            || msg_l.contains("full")
+                            || msg_l.contains("hết chỗ");
+                        let is_already_done = msg_l.contains("đã đăng ký")
+                            || msg_l.contains("da dang ky")
+                            || msg_l.contains("tồn tại");
+
+                        let is_not_open = msg_l.contains("chưa đến")
+                            || msg_l.contains("chua den")
+                            || msg_l.contains("ngoài thời gian")
+                            || msg_l.contains("ngoai thoi gian")
+                            || msg_l.contains("chưa mở")
+                            || msg_l.contains("chua mo")
+                            || msg_l.contains("hệ thống")
+                            || msg_l.contains("he thong")
+                            || msg_l.contains("quá tải")
+                            || msg_l.contains("qua tai")
+                            || msg_l.contains("thử lại")
+                            || msg_l.contains("thu lai");
+
+                        if is_already_done {
+                            self.unpin_class_by_id(cls.id);
+                            self.push_hunt_log(format!("✓ {} đã được đăng ký trước đó", cls.code));
+                        } else if is_retryable_error(&e) {
+                            any_error_to_retry = true;
+                            only_full_errors = false;
+                            consecutive_errors = (consecutive_errors + 1).min(3);
+                            let next_host = self.client.write().rotate_next_mirror();
+                            self.push_hunt_log(format!(
+                                "Lỗi {} ({}) → chuyển {} & thử lại",
+                                cls.code,
+                                e,
+                                next_host.replace("https://", "")
+                            ));
+                        } else if is_not_open {
+                            any_error_to_retry = true;
+                            only_full_errors = false;
+                            self.push_hunt_log(format!(
+                                "Chờ mở cổng cho {} ({}) → thử lại sau khi phản hồi",
                                 cls.code, e
                             ));
+                        } else if is_full_err {
+                            any_error_to_retry = true;
+                            self.push_hunt_log(format!(
+                                "{} đang đầy lớp → chờ 5s kiểm tra lại",
+                                cls.code
+                            ));
                         } else {
-                            // Permanent business error (e.g. conflict/prereq) -> remove from queue
-                            self.reg_queue.write().retain(|&id| id != class_id);
-                            self.push_reg_log(format!("✕ {} không thể đăng ký: {}", cls.code, e));
+                            // Permanent rule error (e.g. prerequisite or conflict) -> stop retrying this class
+                            self.unpin_class_by_id(cls.id);
+                            self.push_hunt_log(format!(
+                                "Bỏ qua {} do quy định trường: {}",
+                                cls.code, e
+                            ));
                         }
                     }
                 }
             }
 
-            if !*self.reg_worker_running.read() || self.reg_queue.read().is_empty() {
+            if !*self.hunt_running.read() || self.pinned_courses.read().is_empty() {
                 continue;
             }
 
-            if !had_retryable {
+            if !any_error_to_retry {
                 break;
             }
 
-            let base_ms = *self.reg_retry_interval_ms.read();
-            let sleep_ms = backoff_delay_ms(base_ms, 0);
-            let ticks = (sleep_ms / 250).max(1);
+            // Only wait and retry because the previous attempt returned an error
+            let base_wait_ms = if only_full_errors { 5000 } else { 2000 };
+            let wait_ms = backoff_delay_ms(base_wait_ms, consecutive_errors);
+            self.hunt_status.set(Some(format!(
+                "Chờ {:.1}s rồi gửi lại các môn bị lỗi...",
+                wait_ms as f64 / 1000.0
+            )));
+
+            let ticks = (wait_ms / 250).max(1);
             for _ in 0..ticks {
-                if !*self.reg_worker_running.read() {
+                if !*self.hunt_running.read() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
 
-        self.reg_worker_running.set(false);
+        self.hunt_running.set(false);
     }
 
     pub async fn toggle_register_class(mut self, class_id: i64, currently_selected: bool) {
         let period_id = *self.selected_reg_period_id.read();
-
-        if *self.is_demo_mode.read() {
-            let mut reg = self.registration.write();
-            if let Some(ref mut data) = *reg {
-                for subj in &mut data.subjects {
-                    for cls in &mut subj.classes {
-                        if cls.id == class_id {
-                            cls.is_selected = !currently_selected;
-                            if cls.is_selected {
-                                cls.number_student += 1;
-                            } else {
-                                cls.number_student = (cls.number_student - 1).max(0);
-                            }
-                        }
-                    }
-                }
-            }
-            self.toast_message.set(Some(if currently_selected {
-                "Đã hủy đăng ký lớp (Demo)".to_string()
-            } else {
-                "Đăng ký lớp thành công (Demo)".to_string()
-            }));
-            return;
-        }
-
         let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
             return;
         };
@@ -763,11 +717,15 @@ impl AppState {
         let res = if currently_selected {
             cli.cancel_course(person_id, period_id, &payload).await
         } else {
-            cli.register_course_fast(person_id, period_id, &payload).await
+            cli.register_course_single_attempt(person_id, period_id, &payload)
+                .await
         };
 
         match res {
             Ok(action) => {
+                if !currently_selected {
+                    self.unpin_class_by_id(class_id);
+                }
                 self.toast_message.set(Some(action.message));
                 self.load_registration_for_period(period_id).await;
             }
@@ -778,11 +736,14 @@ impl AppState {
                         retry_cli.cancel_course(person_id, period_id, &payload).await
                     } else {
                         retry_cli
-                            .register_course_fast(person_id, period_id, &payload)
+                            .register_course_single_attempt(person_id, period_id, &payload)
                             .await
                     };
                     match retry {
                         Ok(action) => {
+                            if !currently_selected {
+                                self.unpin_class_by_id(class_id);
+                            }
                             self.toast_message.set(Some(action.message));
                             self.load_registration_for_period(period_id).await;
                         }

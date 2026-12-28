@@ -402,8 +402,19 @@ impl TluClient {
         Ok(headers)
     }
 
-    /// Fast single-attempt registration across mirrors with short timeout (10s) for queue worker loops.
-    pub async fn register_course_fast(
+    /// Switch to the next TLU mirror host cleanly ONLY after an error response.
+    pub fn rotate_next_mirror(&mut self) -> String {
+        let hosts = failover_host_list(&self.base_url);
+        if hosts.len() > 1 {
+            self.base_url = hosts[1].clone();
+        }
+        self.base_url.clone()
+    }
+
+    /// Strict single-attempt registration (`POST add-register`) using full timeout (25s)
+    /// and NO automatic internal retries, ensuring at most 1 in-flight request so the
+    /// school server never receives duplicate/reset packages.
+    pub async fn register_course_single_attempt(
         &self,
         person_id: i64,
         period_id: i64,
@@ -411,7 +422,13 @@ impl TluClient {
     ) -> TluResult<RegistrationActionResult> {
         let path = format!("/education/api/cs_reg_mongo/add-register/{person_id}/{period_id}");
         let text = self
-            .send_json_with_client(&self.fast_http, reqwest::Method::POST, &path, raw_course_json, true)
+            .send_json_with_client(
+                &self.http,
+                reqwest::Method::POST,
+                &path,
+                raw_course_json,
+                false,
+            )
             .await?;
         let res = parse_registration_action(&text)?;
         if !res.success {

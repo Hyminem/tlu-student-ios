@@ -4,6 +4,7 @@ pub mod demo;
 pub mod error;
 pub mod gpa;
 pub mod models;
+pub mod notifications;
 pub mod program;
 pub mod resilience;
 pub mod schedule;
@@ -22,6 +23,11 @@ pub use gpa::{
     RetakePlanItem, SemesterGpa,
 };
 pub use models::*;
+pub use notifications::{
+    build_upcoming_reminders, request_ios_notification_permission,
+    schedule_test_notification_in_5s, sync_ios_notifications, ReminderKind, ScheduledReminder,
+    MAX_IOS_NOTIFICATIONS,
+};
 pub use program::{
     build_blocks_from_flat_subjects, is_excluded_gpa_block_name, is_excluded_gpa_subject,
     summarize_education_program,
@@ -35,6 +41,7 @@ pub use schedule::{
     sessions_for_date, sessions_for_week, today_vn, week_date_range, weekday_to_tlu_day,
     ScheduleSession,
 };
+pub use storage::PinnedCourse;
 
 /// Format VND amounts with dot separators (e.g., `5.400.000 đ`).
 pub fn format_vnd(amount: f64) -> String {
@@ -323,6 +330,38 @@ mod tests {
             message: "Bad Gateway".to_string()
         }));
         assert!(!is_retryable_error(&TluError::InvalidCredentials));
+    }
+
+    #[test]
+    fn schedules_exam_3_days_before_and_class_30_mins_before() {
+        let demo = build_demo_dataset();
+        let now = chrono::Utc::now();
+        let reminders = build_upcoming_reminders(
+            now,
+            demo.semesters.first(),
+            &demo.courses,
+            &demo.course_hours,
+            &demo.exam_rooms,
+        );
+        assert!(!reminders.is_empty());
+        assert!(reminders.len() <= MAX_IOS_NOTIFICATIONS);
+
+        let exam_alerts: Vec<_> = reminders
+            .iter()
+            .filter(|r| r.kind == ReminderKind::ExamThreeDaysBefore)
+            .collect();
+        let class_alerts: Vec<_> = reminders
+            .iter()
+            .filter(|r| r.kind == ReminderKind::ClassThirtyMinutesBefore)
+            .collect();
+
+        assert!(!exam_alerts.is_empty());
+        assert!(!class_alerts.is_empty());
+        assert!(exam_alerts[0].title.contains("3 ngày"));
+        assert!(class_alerts[0].title.contains("30 phút"));
+        // Verify first demo exam (in 4 days) fires ~1 day from now (3 days prior)
+        let diff_hours = (exam_alerts[0].fire_at_secs - now.timestamp()) / 3600;
+        assert!(diff_hours >= 0 && diff_hours <= 48);
     }
 }
 

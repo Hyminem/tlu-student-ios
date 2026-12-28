@@ -102,13 +102,6 @@ pub fn LoginView() -> Element {
                     },
                     if loading { "Đang kết nối sinhvien1.tlu.edu.vn..." } else { "Đăng nhập" }
                 }
-
-                button {
-                    class: "btn-secondary",
-                    onclick: move |_| state.load_demo(),
-                    GeminiSparkle { size: 16 }
-                    "Xem trước chế độ Demo"
-                }
             }
 
             p { class: "muted", style: "text-align: center; font-size: 12px; margin: 0;",

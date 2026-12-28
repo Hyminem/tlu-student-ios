@@ -3,6 +3,7 @@ name = "tlu-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [dependencies]
 chrono.workspace = true
@@ -13,6 +14,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 urlencoding.workspace = true
+
+[build-dependencies]
+cc = "1.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use tlu_core::ReminderKind;
 
 mod components;
 mod state;
@@ -6,7 +7,7 @@ mod state;
 use components::{
     exam_view::ExamView,
     grades_view::GradesView,
-    icons::{GeminiSparkle, IconLogout, IconMoon, IconRefresh, IconSun},
+    icons::{GeminiSparkle, IconBell, IconLogout, IconMoon, IconRefresh, IconSun},
     login_view::LoginView,
     registration_view::RegistrationView,
     schedule_view::ScheduleView,
@@ -27,10 +28,7 @@ pub fn App() -> Element {
     use_context_provider(|| state);
 
     use_effect(move || {
-        if *state.is_authenticated.read()
-            && !*state.is_demo_mode.read()
-            && state.semesters.read().is_empty()
-        {
+        if *state.is_authenticated.read() && state.semesters.read().is_empty() {
             spawn(async move {
                 state.refresh_all().await;
             });
@@ -45,7 +43,6 @@ pub fn App() -> Element {
     };
 
     rsx! {
-        // Ensure edge-to-edge safe-area support and disable unintended zoom on iPhone 13+
         document::Meta {
             name: "viewport",
             content: "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover",
@@ -68,6 +65,9 @@ fn AuthenticatedShell() -> Element {
     let user = state.user.read().clone();
     let loading = *state.loading.read();
     let dark = *state.dark_mode.read();
+    let notif_enabled = *state.notifications_enabled.read();
+    let show_notif = *state.show_notifications_panel.read();
+    let reminders = state.scheduled_reminders.read().clone();
     let err = state.error_banner.read().clone();
     let toast = state.toast_message.read().clone();
 
@@ -84,6 +84,15 @@ fn AuthenticatedShell() -> Element {
         .map(|u| format!("{} • {}", u.full_name, u.student_code))
         .unwrap_or_else(|| "Đại học Thủy Lợi".to_string());
 
+    let exam_notif_count = reminders
+        .iter()
+        .filter(|r| r.kind == ReminderKind::ExamThreeDaysBefore)
+        .count();
+    let class_notif_count = reminders
+        .iter()
+        .filter(|r| r.kind == ReminderKind::ClassThirtyMinutesBefore)
+        .count();
+
     rsx! {
         div { class: "app-shell",
             header { class: "gm-header",
@@ -95,6 +104,22 @@ fn AuthenticatedShell() -> Element {
                     }
                 }
                 div { class: "header-actions",
+                    button {
+                        class: "circle-btn",
+                        style: if notif_enabled && !reminders.is_empty() {
+                            "position: relative; color: var(--accent);"
+                        } else {
+                            "position: relative;"
+                        },
+                        title: "Thông báo lịch học & lịch thi",
+                        onclick: move |_| state.show_notifications_panel.set(!show_notif),
+                        IconBell { size: 17 }
+                        if notif_enabled && !reminders.is_empty() {
+                            span {
+                                style: "position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 999px; background: var(--accent-solid);",
+                            }
+                        }
+                    }
                     button {
                         class: "circle-btn",
                         title: "Đổi giao diện Sáng/Tối",
@@ -126,6 +151,69 @@ fn AuthenticatedShell() -> Element {
             }
 
             main { class: "app-content",
+                // Collapsible Native iOS Local Notifications Panel
+                if show_notif {
+                    div { class: "card", style: "background: var(--surface-2);",
+                        div { class: "row",
+                            div {
+                                div { class: "row-start",
+                                    IconBell { size: 16 }
+                                    span { style: "font-weight: 600; font-size: 15px;",
+                                        "Nhắc lịch tự động trên iPhone"
+                                    }
+                                }
+                                div { class: "muted", style: "font-size: 12.5px; margin-top: 3px;",
+                                    "Lịch thi báo trước 3 ngày • Lịch học báo trước 30 phút"
+                                }
+                            }
+                            button {
+                                class: "chip",
+                                style: "padding: 5px 10px; font-size: 12px;",
+                                onclick: move |_| state.show_notifications_panel.set(false),
+                                "Đóng"
+                            }
+                        }
+
+                        div { class: "row-wrap", style: "margin-top: 10px;",
+                            button {
+                                class: if notif_enabled { "chip active" } else { "chip" },
+                                onclick: move |_| state.toggle_notifications(),
+                                if notif_enabled {
+                                    "✓ Đang bật ({reminders.len()} lịch hẹn)"
+                                } else {
+                                    "Bật thông báo"
+                                }
+                            }
+                            button {
+                                class: "chip",
+                                onclick: move |_| state.send_test_notification(),
+                                "Gửi thử (sau 5s)"
+                            }
+                        }
+
+                        if notif_enabled {
+                            div { class: "row-wrap", style: "margin-top: 8px;",
+                                span { class: "pill pill-amber", "Lịch thi (-3 ngày): {exam_notif_count}" }
+                                span { class: "pill pill-blue", "Lịch học (-30 phút): {class_notif_count}" }
+                            }
+
+                            if !reminders.is_empty() {
+                                div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 8px;",
+                                    for r in reminders.iter().take(5) {
+                                        div { key: "{r.id}", style: "font-size: 12.5px;",
+                                            div { class: "row",
+                                                span { style: "font-weight: 600;", "{r.title}" }
+                                                span { class: "muted", style: "font-size: 11.5px;", "{r.fire_label}" }
+                                            }
+                                            div { class: "muted", style: "font-size: 12px;", "{r.body}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if let Some(msg) = err {
                     div { class: "banner banner-error",
                         span { "{msg}" }
@@ -170,46 +258,49 @@ mod tests {
         let html = dioxus_ssr::render_element(rsx! { App {} });
         assert!(html.contains("TLU Student"));
         assert!(html.contains("sinhvien1.tlu.edu.vn"));
+        assert!(!html.contains("Demo"));
+        assert!(!html.contains("dùng thử"));
     }
 
     #[component]
-    fn DemoTabHarness(tab: AppTab) -> Element {
+    fn FixtureTabHarness(tab: AppTab) -> Element {
         let mut state = AppState::init();
-        state.load_demo();
+        state.load_test_fixture();
         state.active_tab.set(tab);
         use_context_provider(|| state);
         rsx! { AuthenticatedShell {} }
     }
 
     #[test]
-    fn renders_all_five_tabs_in_demo_mode() {
+    fn renders_all_five_tabs_with_fixture() {
         let schedule_html = dioxus_ssr::render_element(rsx! {
-            DemoTabHarness { tab: AppTab::Schedule }
+            FixtureTabHarness { tab: AppTab::Schedule }
         });
         assert!(schedule_html.contains("Lịch học"));
         assert!(schedule_html.contains("Lưới tuần"));
 
         let exam_html = dioxus_ssr::render_element(rsx! {
-            DemoTabHarness { tab: AppTab::Exams }
+            FixtureTabHarness { tab: AppTab::Exams }
         });
         assert!(exam_html.contains("Lịch thi"));
         assert!(exam_html.contains("Học kỳ chính"));
         assert!(exam_html.contains("SBD 042"));
 
         let reg_html = dioxus_ssr::render_element(rsx! {
-            DemoTabHarness { tab: AppTab::Registration }
+            FixtureTabHarness { tab: AppTab::Registration }
         });
-        assert!(reg_html.contains("Chế độ Chống nghẽn"));
-        assert!(reg_html.contains("Đăng ký học phần"));
+        assert!(reg_html.contains("Danh sách ghim"));
+        assert!(reg_html.contains("Săn môn tự động"));
+        assert!(reg_html.contains("Bắt đầu săn môn"));
         assert!(reg_html.contains("Trùng với Lập trình hệ thống với Rust"));
 
         let tuition_html = dioxus_ssr::render_element(rsx! {
-            DemoTabHarness { tab: AppTab::Tuition }
+            FixtureTabHarness { tab: AppTab::Tuition }
         });
         assert!(tuition_html.contains("5.400.000 đ"));
 
         let grades_html = dioxus_ssr::render_element(rsx! {
-            DemoTabHarness { tab: AppTab::Grades }
+            FixtureTabHarness { tab: AppTab::Grades }
         });
         assert!(grades_html.contains("GPA Tích lũy"));
         assert!(grades_html.contains("Tiến độ CTĐT"));
@@ -218,29 +309,29 @@ mod tests {
     }
 
     #[component]
-    fn DemoProgramHarness() -> Element {
+    fn FixtureProgramHarness() -> Element {
         let state = AppState::init();
-        state.load_demo();
+        state.load_test_fixture();
         use_context_provider(|| state);
         rsx! { components::grades_view::EducationProgramSection {} }
     }
 
     #[component]
-    fn DemoGoalHarness() -> Element {
+    fn FixtureGoalHarness() -> Element {
         let state = AppState::init();
-        state.load_demo();
+        state.load_test_fixture();
         use_context_provider(|| state);
         rsx! { components::grades_view::GpaImprovementSection {} }
     }
 
     #[test]
     fn renders_education_program_and_gpa_improvement_sections() {
-        let prog_html = dioxus_ssr::render_element(rsx! { DemoProgramHarness {} });
+        let prog_html = dioxus_ssr::render_element(rsx! { FixtureProgramHarness {} });
         assert!(prog_html.contains("Hoàn thành chương trình đào tạo"));
         assert!(prog_html.contains("Khối kiến thức giáo dục đại cương"));
         assert!(prog_html.contains("Đồ án tốt nghiệp"));
 
-        let goal_html = dioxus_ssr::render_element(rsx! { DemoGoalHarness {} });
+        let goal_html = dioxus_ssr::render_element(rsx! { FixtureGoalHarness {} });
         assert!(goal_html.contains("GPA dự kiến sau cải thiện"));
         assert!(goal_html.contains("Cải thiện lên A (4.0)"));
         assert!(goal_html.contains("Cải thiện lên B (3.0)"));
