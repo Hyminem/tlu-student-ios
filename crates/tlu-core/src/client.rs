@@ -15,17 +15,40 @@ use crate::program::{
     build_blocks_from_flat_subjects, is_excluded_gpa_block_name, is_excluded_gpa_subject,
     summarize_education_program,
 };
+use crate::resilience::{backoff_delay_ms, failover_host_list, is_retryable_error, HostHealth};
 
 /// Default base URL for Thuy Loi University student portal.
 pub const DEFAULT_TLU_BASE_URL: &str = "https://sinhvien1.tlu.edu.vn";
 const OAUTH_CLIENT_ID: &str = "education_client";
 const OAUTH_CLIENT_SECRET: &str = "password";
+const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
-/// Async HTTP client for calling `sinhvien1.tlu.edu.vn` APIs directly from Rust/iOS.
+fn build_http_client(timeout_secs: u64, connect_secs: u64) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(connect_secs))
+        // sinhvien1.tlu.edu.vn serves an incomplete intermediate TLS certificate chain
+        // that strict rustls/webpki-roots rejects with UnknownIssuer.
+        .danger_accept_invalid_certs(true)
+        .http1_only()
+        .pool_max_idle_per_host(6)
+        .tcp_keepalive(Duration::from_secs(30))
+        .gzip(true)
+        .deflate(true)
+        .brotli(true)
+        .user_agent(MOBILE_UA)
+        .build()
+        .expect("failed to initialize reqwest HTTP client")
+}
+
+/// Async HTTP client for calling `sinhvien1.tlu.edu.vn` APIs directly from Rust/iOS,
+/// with automatic mirror failover and polite retry for registration rush-hour congestion.
 #[derive(Debug, Clone)]
 pub struct TluClient {
     base_url: String,
     http: reqwest::Client,
+    /// Shorter-timeout client for rapid fail-fast retries during registration congestion.
+    fast_http: reqwest::Client,
     token: Option<AuthToken>,
 }
 
@@ -37,23 +60,10 @@ impl Default for TluClient {
 
 impl TluClient {
     pub fn new(base_url: impl Into<String>) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(15))
-            // sinhvien1.tlu.edu.vn serves an incomplete intermediate TLS certificate chain
-            // that strict rustls/webpki-roots rejects with UnknownIssuer.
-            .danger_accept_invalid_certs(true)
-            .http1_only()
-            .gzip(true)
-            .deflate(true)
-            .brotli(true)
-            .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
-            .build()
-            .expect("failed to initialize reqwest HTTP client");
-
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            http,
+            http: build_http_client(25, 12),
+            fast_http: build_http_client(10, 6),
             token: None,
         }
     }
@@ -68,6 +78,10 @@ impl TluClient {
         &self.base_url
     }
 
+    pub fn set_base_url(&mut self, base_url: impl Into<String>) {
+        self.base_url = base_url.into().trim_end_matches('/').to_string();
+    }
+
     pub fn token(&self) -> Option<&AuthToken> {
         self.token.as_ref()
     }
@@ -80,9 +94,9 @@ impl TluClient {
         self.token = None;
     }
 
-    /// Authenticate with student code and password via `POST /education/oauth/token`.
+    /// Authenticate with student code and password via `POST /education/oauth/token`,
+    /// automatically failing over to mirror hosts if the primary host is congested (502/503/504/timeout).
     pub async fn login(&mut self, username: &str, password: &str) -> TluResult<AuthToken> {
-        let url = format!("{}/education/oauth/token", self.base_url);
         let form = [
             ("client_id", OAUTH_CLIENT_ID),
             ("grant_type", "password"),
@@ -91,28 +105,106 @@ impl TluClient {
             ("client_secret", OAUTH_CLIENT_SECRET),
         ];
 
-        let resp = self
-            .http
-            .post(&url)
-            .header(ACCEPT, "application/json, text/plain, */*")
-            .form(&form)
-            .send()
-            .await
-            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
+        let hosts = failover_host_list(&self.base_url);
+        let mut last_err = TluError::Network("Không có máy chủ khả dụng".to_string());
 
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
+        for (idx, host) in hosts.iter().enumerate() {
+            let url = format!("{host}/education/oauth/token");
+            let attempt_res = self
+                .fast_http
+                .post(&url)
+                .header(ACCEPT, "application/json, text/plain, */*")
+                .form(&form)
+                .send()
+                .await;
 
-        if !status.is_success() {
-            return Err(map_login_error(status.as_u16(), &body));
+            match attempt_res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = match resp.text().await {
+                        Ok(t) => t,
+                        Err(e) => {
+                            last_err = TluError::Network(format_reqwest_error(&e));
+                            continue;
+                        }
+                    };
+
+                    if status.is_success() {
+                        let token = parse_auth_token(&body)?;
+                        self.base_url = host.clone();
+                        self.token = Some(token.clone());
+                        return Ok(token);
+                    }
+
+                    let err = map_login_error(status.as_u16(), &body);
+                    if !is_retryable_error(&err) {
+                        return Err(err);
+                    }
+                    last_err = err;
+                }
+                Err(e) => {
+                    last_err = TluError::Network(format_reqwest_error(&e));
+                }
+            }
+
+            if idx + 1 < hosts.len() {
+                tokio::time::sleep(Duration::from_millis(backoff_delay_ms(250, idx as u32))).await;
+            }
         }
 
-        let token = parse_auth_token(&body)?;
-        self.token = Some(token.clone());
-        Ok(token)
+        Err(last_err)
+    }
+
+    /// Lightweight keep-alive ping to warm up the TLS connection and verify token validity.
+    /// Returns round-trip latency in milliseconds.
+    pub async fn keep_alive(&self) -> TluResult<u64> {
+        let started = std::time::Instant::now();
+        let _ = self.get_text_fast("/education/api/users/getCurrentUser").await?;
+        Ok(started.elapsed().as_millis() as u64)
+    }
+
+    /// Measure response speed and availability across all known TLU portal mirrors.
+    pub async fn ping_mirrors(&self) -> Vec<HostHealth> {
+        let hosts = failover_host_list(&self.base_url);
+        let probe_client = build_http_client(5, 4);
+        let mut results = Vec::with_capacity(hosts.len());
+
+        for host in hosts {
+            let url = format!("{host}/education/api/semester/semester_info");
+            let started = std::time::Instant::now();
+            let mut req = probe_client.get(&url).header(ACCEPT, "application/json");
+            if let Ok(headers) = self.auth_headers() {
+                req = req.headers(headers);
+            }
+
+            match req.send().await {
+                Ok(resp) => {
+                    let ms = started.elapsed().as_millis() as u64;
+                    let code = resp.status().as_u16();
+                    let ok = code < 500;
+                    results.push(HostHealth {
+                        host,
+                        reachable: ok,
+                        latency_ms: Some(ms),
+                        detail: if ok {
+                            format!("Ổn định ({ms}ms)")
+                        } else {
+                            format!("Đang nghẽn (HTTP {code})")
+                        },
+                    });
+                }
+                Err(_) => {
+                    results.push(HostHealth {
+                        host,
+                        reachable: false,
+                        latency_ms: None,
+                        detail: "Không phản hồi / Quá tải".to_string(),
+                    });
+                }
+            }
+        }
+
+        results
     }
 
     /// `GET /education/api/users/getCurrentUser`
@@ -310,18 +402,67 @@ impl TluClient {
         Ok(headers)
     }
 
-    async fn get_text(&self, path: &str) -> TluResult<String> {
-        let url = format!("{}{}", self.base_url, path);
-        let headers = self.auth_headers()?;
-        let resp = self
-            .http
-            .get(&url)
-            .headers(headers)
-            .send()
-            .await
-            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
+    /// Fast single-attempt registration across mirrors with short timeout (10s) for queue worker loops.
+    pub async fn register_course_fast(
+        &self,
+        person_id: i64,
+        period_id: i64,
+        raw_course_json: &Value,
+    ) -> TluResult<RegistrationActionResult> {
+        let path = format!("/education/api/cs_reg_mongo/add-register/{person_id}/{period_id}");
+        let text = self
+            .send_json_with_client(&self.fast_http, reqwest::Method::POST, &path, raw_course_json, true)
+            .await?;
+        let res = parse_registration_action(&text)?;
+        if !res.success {
+            return Err(TluError::RegistrationFailed(res.message));
+        }
+        Ok(res)
+    }
 
-        handle_response_text(resp).await
+    async fn get_text(&self, path: &str) -> TluResult<String> {
+        self.get_text_with_client(&self.http, path, true).await
+    }
+
+    async fn get_text_fast(&self, path: &str) -> TluResult<String> {
+        self.get_text_with_client(&self.fast_http, path, true).await
+    }
+
+    async fn get_text_with_client(
+        &self,
+        client: &reqwest::Client,
+        path: &str,
+        failover: bool,
+    ) -> TluResult<String> {
+        let headers = self.auth_headers()?;
+        let hosts = if failover {
+            failover_host_list(&self.base_url)
+        } else {
+            vec![self.base_url.clone()]
+        };
+
+        let mut last_err = TluError::Network("Không có máy chủ khả dụng".to_string());
+        for (idx, host) in hosts.iter().enumerate() {
+            let url = format!("{host}{path}");
+            match client.get(&url).headers(headers.clone()).send().await {
+                Ok(resp) => match handle_response_text(resp).await {
+                    Ok(body) => return Ok(body),
+                    Err(e) => {
+                        if !is_retryable_error(&e) {
+                            return Err(e);
+                        }
+                        last_err = e;
+                    }
+                },
+                Err(e) => {
+                    last_err = TluError::Network(format_reqwest_error(&e));
+                }
+            }
+            if idx + 1 < hosts.len() {
+                tokio::time::sleep(Duration::from_millis(backoff_delay_ms(300, idx as u32))).await;
+            }
+        }
+        Err(last_err)
     }
 
     async fn send_json(
@@ -330,21 +471,56 @@ impl TluClient {
         path: &str,
         payload: &Value,
     ) -> TluResult<String> {
-        let url = format!("{}{}", self.base_url, path);
+        self.send_json_with_client(&self.http, method, path, payload, true)
+            .await
+    }
+
+    async fn send_json_with_client(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        payload: &Value,
+        failover: bool,
+    ) -> TluResult<String> {
         let mut headers = self.auth_headers()?;
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let body = serde_json::to_string(payload).map_err(|e| TluError::Parse(e.to_string()))?;
 
-        let resp = self
-            .http
-            .request(method, &url)
-            .headers(headers)
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| TluError::Network(format_reqwest_error(&e)))?;
+        let hosts = if failover {
+            failover_host_list(&self.base_url)
+        } else {
+            vec![self.base_url.clone()]
+        };
 
-        handle_response_text(resp).await
+        let mut last_err = TluError::Network("Không có máy chủ khả dụng".to_string());
+        for (idx, host) in hosts.iter().enumerate() {
+            let url = format!("{host}{path}");
+            match client
+                .request(method.clone(), &url)
+                .headers(headers.clone())
+                .body(body.clone())
+                .send()
+                .await
+            {
+                Ok(resp) => match handle_response_text(resp).await {
+                    Ok(text) => return Ok(text),
+                    Err(e) => {
+                        if !is_retryable_error(&e) {
+                            return Err(e);
+                        }
+                        last_err = e;
+                    }
+                },
+                Err(e) => {
+                    last_err = TluError::Network(format_reqwest_error(&e));
+                }
+            }
+            if idx + 1 < hosts.len() {
+                tokio::time::sleep(Duration::from_millis(backoff_delay_ms(300, idx as u32))).await;
+            }
+        }
+        Err(last_err)
     }
 }
 

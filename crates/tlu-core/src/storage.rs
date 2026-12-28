@@ -1,19 +1,40 @@
 use std::fs;
 use std::path::PathBuf;
 
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
 use crate::error::{TluError, TluResult};
-use crate::models::SavedSession;
+use crate::models::{RegistrationPeriodData, SavedSession};
 
 const APP_DIR_NAME: &str = "tlu_student_ios";
 const SESSION_FILE: &str = "session.json";
+const REG_CACHE_FILE: &str = "registration_cache.json";
 
-fn session_path() -> TluResult<PathBuf> {
+/// Offline cached registration period data so the student can queue and submit
+/// courses even when `findByPeriod` is congested or returning 502/504.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedRegistration {
+    pub saved_at_ms: i64,
+    pub period_id: i64,
+    pub data: RegistrationPeriodData,
+}
+
+fn app_dir() -> TluResult<PathBuf> {
     let base = dirs::data_local_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| TluError::Storage("Không tìm thấy thư mục lưu dữ liệu".to_string()))?;
     let dir = base.join(APP_DIR_NAME);
     fs::create_dir_all(&dir).map_err(|e| TluError::Storage(e.to_string()))?;
-    Ok(dir.join(SESSION_FILE))
+    Ok(dir)
+}
+
+fn session_path() -> TluResult<PathBuf> {
+    Ok(app_dir()?.join(SESSION_FILE))
+}
+
+fn reg_cache_path() -> TluResult<PathBuf> {
+    Ok(app_dir()?.join(REG_CACHE_FILE))
 }
 
 /// Persist the current login session to app-local storage.
@@ -43,4 +64,35 @@ pub fn clear_session() -> TluResult<()> {
         fs::remove_file(path).map_err(|e| TluError::Storage(e.to_string()))?;
     }
     Ok(())
+}
+
+/// Cache registration period data locally for instant access during portal congestion.
+pub fn save_registration_cache(data: &RegistrationPeriodData) -> TluResult<CachedRegistration> {
+    let cached = CachedRegistration {
+        saved_at_ms: Utc::now().timestamp_millis(),
+        period_id: data.period_id,
+        data: data.clone(),
+    };
+    let path = reg_cache_path()?;
+    let json =
+        serde_json::to_string(&cached).map_err(|e| TluError::Storage(e.to_string()))?;
+    fs::write(path, json).map_err(|e| TluError::Storage(e.to_string()))?;
+    Ok(cached)
+}
+
+/// Load the most recently cached registration data (matching `period_id` if specified).
+pub fn load_registration_cache(period_id: Option<i64>) -> TluResult<Option<CachedRegistration>> {
+    let path = reg_cache_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(path).map_err(|e| TluError::Storage(e.to_string()))?;
+    let cached = serde_json::from_str::<CachedRegistration>(&raw)
+        .map_err(|e| TluError::Storage(e.to_string()))?;
+    if let Some(pid) = period_id {
+        if pid != 0 && cached.period_id != pid {
+            return Ok(None);
+        }
+    }
+    Ok(Some(cached))
 }

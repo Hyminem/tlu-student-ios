@@ -187,14 +187,24 @@ pub fn build_demo_dataset() -> DemoDataset {
         },
     ];
 
-    let exam_periods = vec![ExamPeriod {
-        id: 201,
-        exam_period_code: "HK1_2627_D1".to_string(),
-        name: "Đợt thi cuối kỳ - HK1 2026-2027".to_string(),
-        start_date: (now + Duration::days(3)).timestamp_millis(),
-        end_date: (now + Duration::days(20)).timestamp_millis(),
-        number_of_exam_days: 14,
-    }];
+    let exam_periods = vec![
+        ExamPeriod {
+            id: 200,
+            exam_period_code: "TA_CDR".to_string(),
+            name: "Ôn thi Chuẩn đầu ra ngoại ngữ".to_string(),
+            start_date: (now + Duration::days(1)).timestamp_millis(),
+            end_date: (now + Duration::days(5)).timestamp_millis(),
+            number_of_exam_days: 5,
+        },
+        ExamPeriod {
+            id: 201,
+            exam_period_code: "HK1_2627_CHINH".to_string(),
+            name: "Học kỳ chính - HK1 2026-2027".to_string(),
+            start_date: (now + Duration::days(3)).timestamp_millis(),
+            end_date: (now + Duration::days(20)).timestamp_millis(),
+            number_of_exam_days: 14,
+        },
+    ];
 
     let exam_rooms = vec![
         ExamRoom {

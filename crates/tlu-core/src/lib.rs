@@ -5,6 +5,7 @@ pub mod error;
 pub mod gpa;
 pub mod models;
 pub mod program;
+pub mod resilience;
 pub mod schedule;
 pub mod storage;
 
@@ -24,6 +25,10 @@ pub use models::*;
 pub use program::{
     build_blocks_from_flat_subjects, is_excluded_gpa_block_name, is_excluded_gpa_subject,
     summarize_education_program,
+};
+pub use resilience::{
+    backoff_delay_ms, failover_host_list, is_retryable_error, pick_main_exam_period,
+    pick_main_register_period, HostHealth, TLU_MIRROR_HOSTS,
 };
 pub use schedule::{
     academic_week_for_date, epoch_ms_to_vn_date, format_vn_date, max_semester_week,
@@ -275,6 +280,49 @@ mod tests {
         assert!(sim.reaches_target);
         assert!(sim.simulated_gpa >= 3.20);
         assert_eq!(sim.retake_credits, analysis.plan_to_a.total_retake_credits);
+    }
+
+    #[test]
+    fn picks_main_semester_exam_period_over_special_periods() {
+        let periods = vec![
+            ExamPeriod {
+                id: 1,
+                exam_period_code: "TA".to_string(),
+                name: "Ôn thi Chuẩn đầu ra ngoại ngữ".to_string(),
+                start_date: 0,
+                end_date: 0,
+                number_of_exam_days: 5,
+            },
+            ExamPeriod {
+                id: 2,
+                exam_period_code: "PHU".to_string(),
+                name: "Học kỳ phụ - Đợt 1".to_string(),
+                start_date: 0,
+                end_date: 0,
+                number_of_exam_days: 5,
+            },
+            ExamPeriod {
+                id: 3,
+                exam_period_code: "CHINH".to_string(),
+                name: "Học kỳ chính - Đợt 1".to_string(),
+                start_date: 0,
+                end_date: 0,
+                number_of_exam_days: 14,
+            },
+        ];
+
+        let picked = pick_main_exam_period(&periods).unwrap();
+        assert_eq!(picked.id, 3);
+        assert!(picked.name.contains("Học kỳ chính"));
+
+        let hosts = failover_host_list("https://sinhvien1.tlu.edu.vn/");
+        assert_eq!(hosts[0], "https://sinhvien1.tlu.edu.vn");
+        assert!(hosts.iter().any(|h| h.contains("svbackup.tlu.edu.vn")));
+        assert!(is_retryable_error(&TluError::Server {
+            status: 502,
+            message: "Bad Gateway".to_string()
+        }));
+        assert!(!is_retryable_error(&TluError::InvalidCredentials));
     }
 }
 

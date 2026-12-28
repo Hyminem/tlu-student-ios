@@ -193,11 +193,13 @@ mod tests {
             DemoTabHarness { tab: AppTab::Exams }
         });
         assert!(exam_html.contains("Lịch thi"));
+        assert!(exam_html.contains("Học kỳ chính"));
         assert!(exam_html.contains("SBD 042"));
 
         let reg_html = dioxus_ssr::render_element(rsx! {
             DemoTabHarness { tab: AppTab::Registration }
         });
+        assert!(reg_html.contains("Chế độ Chống nghẽn"));
         assert!(reg_html.contains("Đăng ký học phần"));
         assert!(reg_html.contains("Trùng với Lập trình hệ thống với Rust"));
 
