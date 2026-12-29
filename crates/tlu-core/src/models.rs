@@ -31,6 +31,8 @@ pub struct StudentUser {
     /// Student ID / username (e.g. `2251172345`).
     pub student_code: String,
     pub full_name: String,
+    #[serde(default)]
+    pub class_name: String,
     pub email: String,
 }
 

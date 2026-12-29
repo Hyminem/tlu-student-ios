@@ -109,7 +109,13 @@ fn AuthenticatedShell() -> Element {
 
     let subtitle = user
         .as_ref()
-        .map(|u| format!("{} • {}", u.full_name, u.student_code))
+        .map(|u| {
+            if u.class_name.is_empty() {
+                format!("{} • {}", u.full_name, u.student_code)
+            } else {
+                format!("{} • {} • {}", u.full_name, u.class_name, u.student_code)
+            }
+        })
         .unwrap_or_else(|| "Đại học Thủy Lợi".to_string());
 
     let exam_notif_count = reminders

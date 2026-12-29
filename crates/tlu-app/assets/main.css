@@ -736,27 +736,28 @@ body {
 }
 
 .grid-scroll {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  border-radius: 22px;
+  overflow: hidden;
+  border-radius: 18px;
   background: var(--surface);
   border: 1px solid var(--border);
 }
 
 .timetable-grid {
   display: grid;
-  grid-template-columns: 40px repeat(7, minmax(76px, 1fr));
-  min-width: 572px;
+  grid-template-columns: 26px repeat(7, minmax(0, 1fr));
+  width: 100%;
+  min-width: 0;
 }
 
 .grid-head {
-  padding: 10px 4px;
+  padding: 8px 1px;
   text-align: center;
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
+  white-space: nowrap;
 }
 
 .grid-head.today {
@@ -766,11 +767,8 @@ body {
 }
 
 .grid-period {
-  position: sticky;
-  left: 0;
-  z-index: 3;
   background: var(--surface);
-  font-size: 11px;
+  font-size: 9.5px;
   font-weight: 600;
   color: var(--text-muted);
   display: flex;
@@ -784,22 +782,24 @@ body {
 
 .grid-cell {
   height: 46px;
+  min-width: 0;
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
-  padding: 2px;
+  padding: 1.5px;
 }
 
 .grid-block {
-  border-radius: 10px;
-  padding: 5px 6px;
-  font-size: 11px;
-  line-height: 1.24;
+  border-radius: 7px;
+  padding: 3px 3px;
+  font-size: 9.5px;
+  line-height: 1.18;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   color: #ffffff;
   font-weight: 600;
+  word-break: break-word;
 }
 
 .c-0 { background: #2b6cb0; }

@@ -75,7 +75,7 @@ pub fn LegalSheet() -> Element {
                 }
 
                 div { class: "muted", style: "font-size: 12.5px; margin-top: 4px;",
-                    "TLU Student • Phiên bản 1.0.2"
+                    "TLU Student • Phiên bản 1.0.3"
                 }
 
                 div { class: "divider-item", style: "margin-top: 12px;",
@@ -94,7 +94,7 @@ pub fn LegalSheet() -> Element {
                     ul { style: "margin: 0; padding-left: 18px; color: var(--text-2); font-size: 13px; line-height: 1.55; display: flex; flex-direction: column; gap: 5px;",
                         li { "Mọi kết nối đều đi trực tiếp từ thiết bị của bạn tới cổng sinhvien1.tlu.edu.vn qua giao thức HTTPS, không qua máy chủ trung gian." }
                         li { "Ứng dụng không thu thập, không phân tích, không chia sẻ và không bán bất kỳ dữ liệu cá nhân nào cho bên thứ ba." }
-                        li { "Phiên đăng nhập, danh sách môn đã ghim, bộ nhớ đệm và nhật ký chẩn đoán chỉ lưu cục bộ trên iPhone của bạn. Mật khẩu và mã token không bao giờ được ghi vào nhật ký." }
+                        li { "Thông tin tài khoản, phiên đăng nhập, danh sách môn đã ghim, bộ nhớ đệm và nhật ký chẩn đoán chỉ lưu cục bộ trong hộp cát của ứng dụng trên iPhone (để tự xin lại phiên khi cổng trường reset). Mật khẩu và token không bao giờ bị ghi vào nhật ký." }
                         li { "Quyền thông báo chỉ dùng để nhắc lịch thi (trước 3 ngày) và lịch học hôm nay/ngày mai (trước 30 phút) cục bộ trên thiết bị." }
                     }
                 }

@@ -55,7 +55,7 @@ pub fn WeekGrid(
     rsx! {
         div { class: "grid-scroll",
             div { class: "timetable-grid",
-                div { class: "grid-head", "Tiết" }
+                div { class: "grid-head", "T" }
                 for day in 2u8..=8u8 {
                     div {
                         key: "head-{day}",
@@ -65,7 +65,7 @@ pub fn WeekGrid(
                 }
 
                 for period in 1u8..=15u8 {
-                    div { key: "p-{period}", class: "grid-period", "T{period}" }
+                    div { key: "p-{period}", class: "grid-period", "{period}" }
                     for day in 2u8..=8u8 {
                         {
                             let starting: Vec<GridEntry> = entries

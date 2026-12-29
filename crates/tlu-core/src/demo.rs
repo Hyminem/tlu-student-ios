@@ -790,6 +790,7 @@ pub fn build_demo_dataset() -> DemoDataset {
             person_id: 999999,
             student_code: "2454080001".to_string(),
             full_name: "Sinh viên TLU (Chế độ Demo)".to_string(),
+            class_name: "65CNTT1".to_string(),
             email: "2454080001@e.tlu.edu.vn".to_string(),
         },
         semesters: vec![sem_current, sem_prev],

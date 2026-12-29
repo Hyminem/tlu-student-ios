@@ -47,7 +47,10 @@ pub use schedule::{
     sessions_for_registration_classes, sessions_for_week, today_vn, week_date_range,
     weekday_to_tlu_day, ScheduleSession, StudyPhase,
 };
-pub use storage::PinnedCourse;
+pub use storage::{
+    clear_saved_account, load_saved_account, save_saved_account, PinnedCourse,
+    SavedAccountCredentials,
+};
 
 /// Format VND amounts with dot separators (e.g., `5.400.000 đ`).
 pub fn format_vnd(amount: f64) -> String {

@@ -3,13 +3,21 @@ use std::time::Duration;
 use chrono::{FixedOffset, TimeZone, Utc};
 use dioxus::prelude::*;
 use tlu_core::{
-    academic_week_for_date, backoff_delay_ms, build_upcoming_reminders, client::flatten_semesters,
-    is_retryable_error, pick_main_exam_period, pick_main_register_period,
-    request_ios_notification_permission, storage, sync_ios_notifications, today_vn, CourseHour,
-    EducationProgramProgress, EnrolledCourse, ExamPeriod, ExamRoom, PinnedCourse,
-    RegistrationClass, RegistrationPeriodData, SavedSession, ScheduledReminder, Semester,
-    StudentMark, StudentUser, TluClient, TluError, TuitionSummary, DEFAULT_TLU_BASE_URL,
+    academic_week_for_date, backoff_delay_ms, build_upcoming_reminders, clear_saved_account,
+    client::flatten_semesters, is_retryable_error, load_saved_account, pick_main_exam_period,
+    pick_main_register_period, request_ios_notification_permission, save_saved_account, storage,
+    sync_ios_notifications, today_vn, CourseHour, EducationProgramProgress, EnrolledCourse,
+    ExamPeriod, ExamRoom, PinnedCourse, RegistrationClass, RegistrationPeriodData,
+    SavedAccountCredentials, SavedSession, ScheduledReminder, Semester, StudentMark, StudentUser,
+    TluClient, TluError, TuitionSummary, DEFAULT_TLU_BASE_URL,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReauthOutcome {
+    Succeeded,
+    RetryableError(String),
+    PermanentFailure(String),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -51,8 +59,10 @@ pub struct AppState {
 
     pub client: Signal<TluClient>,
     pub user: Signal<Option<StudentUser>>,
-    /// Kept strictly in memory (never written to disk) for silent auto-reauth if TLU drops token mid-rush.
+    /// Kept in RAM for silent auto-reauth if TLU drops/resets token mid-rush (seeded from Keychain if opted in).
     pub session_credentials: Signal<Option<(String, String)>>,
+    /// Saved student account (student name + code + password + portal URL) encrypted in Apple Keychain.
+    pub saved_account: Signal<Option<SavedAccountCredentials>>,
 
     pub semesters: Signal<Vec<Semester>>,
     pub selected_semester_id: Signal<i64>,
@@ -112,6 +122,11 @@ impl AppState {
             is_auth = true;
         }
 
+        let initial_saved_account = load_saved_account();
+        let initial_creds = initial_saved_account
+            .as_ref()
+            .map(|a| (a.student_code.clone(), a.password.clone()));
+
         let mut initial_reg = None;
         let mut initial_cache_label = None;
         let mut initial_reg_period_id = 0;
@@ -141,7 +156,8 @@ impl AppState {
             schedule_mode: use_signal(|| ScheduleMode::Today),
             client: use_signal(|| initial_client),
             user: use_signal(|| initial_user),
-            session_credentials: use_signal(|| None),
+            session_credentials: use_signal(|| initial_creds),
+            saved_account: use_signal(|| initial_saved_account),
             semesters: use_signal(Vec::new),
             selected_semester_id: use_signal(|| 0),
             selected_week: use_signal(|| 1),
@@ -294,7 +310,20 @@ impl AppState {
         }
     }
 
+    pub fn forget_saved_account(mut self) {
+        clear_saved_account();
+        self.saved_account.set(None);
+        self.session_credentials.set(None);
+        tlu_core::log_info(
+            tlu_core::LogCategory::Auth,
+            "Đã xóa tài khoản đã lưu trên máy",
+            "",
+        );
+    }
+
     pub fn delete_all_data_and_logout(mut self) {
+        clear_saved_account();
+        self.saved_account.set(None);
         tlu_core::clear_logs();
         let _ = storage::clear_all_local_data();
         sync_ios_notifications(&[]);
@@ -353,7 +382,7 @@ impl AppState {
                     if let Some(cached_user) = storage::load_last_profile(&username) {
                         tlu_core::log_info(
                             tlu_core::LogCategory::Auth,
-                            "Dùng person_id đã lưu (bỏ qua getCurrentUser để vào săn môn ngay)",
+                            "Dùng thông tin đã lưu (bỏ qua getCurrentUser để vào săn môn ngay)",
                             format!("person_id={}", cached_user.person_id),
                         );
                         Ok(cached_user)
@@ -365,16 +394,63 @@ impl AppState {
                 };
 
                 match profile_res {
-                    Ok(profile) => {
+                    Ok(mut profile) => {
+                        // On normal (non-rush) login, fetch student's class_code if not already in getCurrentUser
+                        if !direct_to_registration && profile.class_name.is_empty() {
+                            if let Ok(info) = cli.get_program_info().await {
+                                if !info.class_code.is_empty() {
+                                    profile.class_name = info.class_code;
+                                }
+                            }
+                        }
+
+                        // Preserve previously known class_name if current response didn't carry it
+                        if profile.class_name.is_empty() {
+                            if let Some(prev) = load_saved_account() {
+                                if prev.student_code.eq_ignore_ascii_case(username.trim())
+                                    && !prev.class_name.is_empty()
+                                {
+                                    profile.class_name = prev.class_name;
+                                }
+                            }
+                        }
+
                         let resolved_url = cli.base_url().to_string();
                         let _ = storage::save_last_profile(&profile);
                         let _ = storage::save_session(&SavedSession {
-                            base_url: resolved_url,
+                            base_url: resolved_url.clone(),
                             token,
                             user: profile.clone(),
                         });
                         self.session_credentials
-                            .set(Some((username.clone(), password.clone())));
+                            .set(Some((username.trim().to_string(), password.clone())));
+
+                        // Always save local credentials + student name + class for auto token renewal on 401
+                        let creds = SavedAccountCredentials {
+                            student_code: if !profile.student_code.is_empty() {
+                                profile.student_code.clone()
+                            } else {
+                                username.trim().to_string()
+                            },
+                            student_name: profile.full_name.clone(),
+                            class_name: profile.class_name.clone(),
+                            password: password.clone(),
+                            base_url: resolved_url,
+                        };
+                        if save_saved_account(&creds).is_ok() {
+                            tlu_core::log_info(
+                                tlu_core::LogCategory::Auth,
+                                format!(
+                                    "Đã lưu tài khoản cục bộ ({} • {} • {})",
+                                    creds.student_name,
+                                    if creds.class_name.is_empty() { "-" } else { &creds.class_name },
+                                    creds.student_code
+                                ),
+                                "",
+                            );
+                            self.saved_account.set(Some(creds));
+                        }
+
                         self.client.set(cli);
                         self.user.set(Some(profile));
                         self.is_authenticated.set(true);
@@ -415,25 +491,38 @@ impl AppState {
         self.loading.set(false);
     }
 
-    /// Silently renew OAuth token in RAM if TLU drops session mid-registration.
-    pub async fn try_silent_reauth(mut self) -> bool {
-        let Some((u, p)) = self.session_credentials.read().clone() else {
-            return false;
+    /// Silently renew OAuth token if TLU resets/drops sessions when registration opens.
+    /// Distinguishes transient congestion errors (502/504/timeout -> keep hunting & retry!)
+    /// from permanent auth failures (wrong password or no saved credentials).
+    pub async fn try_silent_reauth(mut self) -> ReauthOutcome {
+        let creds = self.session_credentials.read().clone().or_else(|| {
+            load_saved_account().map(|a| (a.student_code, a.password))
+        });
+
+        let Some((u, p)) = creds else {
+            return ReauthOutcome::PermanentFailure(
+                "Chưa lưu tài khoản để tự gia hạn phiên. Hãy đăng nhập lại.".to_string(),
+            );
         };
+
         let mut cli = self.client.read().clone();
-        if let Ok(token) = cli.login(&u, &p).await {
-            if let Some(user) = self.user.read().clone() {
-                let _ = storage::save_session(&SavedSession {
-                    base_url: cli.base_url().to_string(),
-                    token,
-                    user,
-                });
+        match cli.login(&u, &p).await {
+            Ok(token) => {
+                if let Some(user) = self.user.read().clone() {
+                    let _ = storage::save_session(&SavedSession {
+                        base_url: cli.base_url().to_string(),
+                        token,
+                        user,
+                    });
+                }
+                self.session_credentials.set(Some((u, p)));
+                self.client.set(cli);
+                self.push_hunt_log("✓ Đã tự xin token mới thành công — tiếp tục săn môn");
+                ReauthOutcome::Succeeded
             }
-            self.client.set(cli);
-            self.push_hunt_log("Tự động gia hạn phiên thành công");
-            return true;
+            Err(e) if is_retryable_error(&e) => ReauthOutcome::RetryableError(e.to_string()),
+            Err(e) => ReauthOutcome::PermanentFailure(e.to_string()),
         }
-        false
     }
 
     /// Load semester metadata + course hours once on demand (shared by Schedule, Exams, Registration).
@@ -567,6 +656,21 @@ impl AppState {
                     }
                 };
                 if let Ok(prog) = cli.get_education_program(&loaded_grades).await {
+                    let cls_code = prog.program_info.class_code.clone();
+                    if !cls_code.is_empty() {
+                        if let Some(ref mut u) = *self.user.write() {
+                            if u.class_name.is_empty() {
+                                u.class_name = cls_code.clone();
+                                let _ = storage::save_last_profile(u);
+                            }
+                        }
+                        if let Some(ref mut acc) = *self.saved_account.write() {
+                            if acc.class_name.is_empty() {
+                                acc.class_name = cls_code;
+                                let _ = save_saved_account(acc);
+                            }
+                        }
+                    }
                     self.education_program.set(Some(prog));
                 }
             }
@@ -767,11 +871,30 @@ impl AppState {
                     Err(TluError::SessionExpired) => {
                         any_error_to_retry = true;
                         only_full_errors = false;
-                        self.push_hunt_log("Phiên đăng nhập hết hạn — đang tự làm mới...");
-                        if !self.try_silent_reauth().await {
-                            self.push_hunt_log("Không thể tự gia hạn phiên. Hãy đăng nhập lại.");
-                            self.hunt_running.set(false);
-                            break;
+                        self.hunt_status.set(Some(
+                            "Cổng trường vừa reset phiên — đang tự xin token mới...".to_string(),
+                        ));
+                        self.push_hunt_log("Phiên đăng nhập bị reset — đang tự xin token mới...");
+                        match self.try_silent_reauth().await {
+                            ReauthOutcome::Succeeded => {
+                                consecutive_errors = 0;
+                                // Break inner loop to restart cleanly with the fresh token from the first remaining class
+                                break;
+                            }
+                            ReauthOutcome::RetryableError(err) => {
+                                consecutive_errors = (consecutive_errors + 1).min(3);
+                                self.push_hunt_log(format!(
+                                    "Cổng nghẽn khi xin token mới ({err}) → chờ rồi thử lại"
+                                ));
+                                // Do not send other classes with the expired token; wait backoff then retry
+                                break;
+                            }
+                            ReauthOutcome::PermanentFailure(reason) => {
+                                self.push_hunt_log(format!("Không thể tự gia hạn phiên: {reason}"));
+                                self.error_banner.set(Some(reason));
+                                self.hunt_running.set(false);
+                                break;
+                            }
                         }
                     }
                     Err(e) => {
@@ -910,7 +1033,7 @@ impl AppState {
                 self.toast_message.set(Some(action.message));
             }
             Err(TluError::SessionExpired) => {
-                if self.try_silent_reauth().await {
+                if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
                     let retry_cli = self.client.read().clone();
                     let retry = if currently_selected {
                         retry_cli.cancel_course(person_id, period_id, &payload).await

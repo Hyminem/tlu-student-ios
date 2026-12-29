@@ -133,6 +133,19 @@ pub fn load_pinned_courses() -> TluResult<Vec<PinnedCourse>> {
 
 const LOG_FILE: &str = "app_logs.json";
 const LAST_PROFILE_FILE: &str = "last_profile.json";
+const SAVED_ACCOUNT_FILE: &str = "saved_account.json";
+
+/// Student account stored locally inside the iOS app sandbox so the app remembers
+/// student name, class, student code, and can automatically renew tokens on 401 session resets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedAccountCredentials {
+    pub student_code: String,
+    pub student_name: String,
+    #[serde(default)]
+    pub class_name: String,
+    pub password: String,
+    pub base_url: String,
+}
 
 /// Path for persisted diagnostic log file inside the app sandbox.
 pub fn log_file_path() -> TluResult<PathBuf> {
@@ -141,6 +154,33 @@ pub fn log_file_path() -> TluResult<PathBuf> {
 
 fn last_profile_path() -> TluResult<PathBuf> {
     Ok(app_dir()?.join(LAST_PROFILE_FILE))
+}
+
+fn saved_account_path() -> TluResult<PathBuf> {
+    Ok(app_dir()?.join(SAVED_ACCOUNT_FILE))
+}
+
+/// Persist student account (name, class, student code, password, portal URL) locally inside app sandbox.
+pub fn save_saved_account(creds: &SavedAccountCredentials) -> TluResult<()> {
+    let path = saved_account_path()?;
+    let json = serde_json::to_string(creds).map_err(|e| TluError::Storage(e.to_string()))?;
+    fs::write(path, json).map_err(|e| TluError::Storage(e.to_string()))
+}
+
+/// Load locally saved student account (name, class, student code, password, portal URL), if present.
+pub fn load_saved_account() -> Option<SavedAccountCredentials> {
+    let path = saved_account_path().ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<SavedAccountCredentials>(&raw).ok()
+}
+
+/// Delete locally saved student account file.
+pub fn clear_saved_account() {
+    if let Ok(path) = saved_account_path() {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// Save last known `StudentUser` (including `person_id`) locally so rush-hour re-login
@@ -163,11 +203,12 @@ pub fn load_last_profile(student_code: &str) -> Option<crate::models::StudentUse
     }
 }
 
-/// Delete all locally cached application data (session, offline registration cache, pinned list, profile cache, logs).
+/// Delete all locally cached application data (session, saved account, offline registration cache, pinned list, profile cache, logs).
 /// Required to satisfy App Store privacy & on-device data deletion controls.
 pub fn clear_all_local_data() -> TluResult<()> {
     for path_res in [
         session_path(),
+        saved_account_path(),
         reg_cache_path(),
         pinned_path(),
         last_profile_path(),

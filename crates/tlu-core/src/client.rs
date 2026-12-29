@@ -839,15 +839,33 @@ pub fn parse_auth_token(json_str: &str) -> TluResult<AuthToken> {
 
 pub fn parse_current_user(json_str: &str) -> TluResult<StudentUser> {
     let val: Value = serde_json::from_str(json_str).map_err(|e| TluError::Parse(e.to_string()))?;
-    let person_id = get_ci(&val, &["person", "Person"])
+    let person = get_ci(&val, &["person", "Person"]);
+    let person_id = person
         .map(|p| as_i64_ci(p, &["id", "Id"]))
         .filter(|&id| id != 0)
         .unwrap_or_else(|| as_i64_ci(&val, &["id", "Id"]));
+
+    let class_name = get_ci(&val, &["enrollmentClass", "EnrollmentClass"])
+        .or_else(|| person.and_then(|p| get_ci(p, &["enrollmentClass", "EnrollmentClass"])))
+        .map(|c| as_str_ci(c, &["className", "classCode", "name"]))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let direct = as_str_ci(&val, &["className", "classCode"]);
+            if !direct.is_empty() {
+                Some(direct)
+            } else {
+                person
+                    .map(|p| as_str_ci(p, &["className", "classCode"]))
+                    .filter(|s| !s.is_empty())
+            }
+        })
+        .unwrap_or_default();
 
     Ok(StudentUser {
         person_id,
         student_code: as_str_ci(&val, &["username", "studentCode"]),
         full_name: as_str_ci(&val, &["displayName", "fullName"]),
+        class_name,
         email: as_str_ci(&val, &["email"]),
     })
 }
