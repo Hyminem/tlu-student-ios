@@ -11,10 +11,12 @@ pub fn LoginView() -> Element {
     let mut password = use_signal(String::new);
     let mut base_url = use_signal(|| DEFAULT_TLU_BASE_URL.to_string());
     let mut show_advanced = use_signal(|| false);
+    let mut direct_to_reg = use_signal(|| !state.pinned_courses.read().is_empty());
 
     let loading = *state.loading.read();
     let dark = *state.dark_mode.read();
     let err = state.error_banner.read().clone();
+    let rush_login = *direct_to_reg.read();
 
     let can_submit = !username.read().trim().is_empty() && !password.read().is_empty() && !loading;
 
@@ -108,17 +110,35 @@ pub fn LoginView() -> Element {
                 }
 
                 button {
+                    class: if rush_login { "chip active" } else { "chip" },
+                    style: "width: 100%; justify-content: center; padding: 9px 12px; font-size: 12.5px;",
+                    onclick: move |_| direct_to_reg.set(!rush_login),
+                    if rush_login {
+                        "✓ Vào thẳng đăng ký môn (bỏ qua tải lịch/điểm)"
+                    } else {
+                        "Vào thẳng đăng ký môn khi cổng nghẽn"
+                    }
+                }
+
+                button {
                     class: "btn-primary",
                     disabled: !can_submit,
                     onclick: move |_| {
                         let u = username.read().clone();
                         let p = password.read().clone();
                         let url = base_url.read().clone();
+                        let direct = *direct_to_reg.read();
                         spawn(async move {
-                            state.login_and_load(url, u, p).await;
+                            state.login_and_load(url, u, p, direct).await;
                         });
                     },
-                    if loading { "Đang kết nối sinhvien1.tlu.edu.vn..." } else { "Đăng nhập" }
+                    if loading {
+                        "Đang đăng nhập..."
+                    } else if rush_login {
+                        "Đăng nhập & Săn môn ngay"
+                    } else {
+                        "Đăng nhập"
+                    }
                 }
             }
 

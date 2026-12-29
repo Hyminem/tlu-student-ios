@@ -30,9 +30,13 @@ pub fn App() -> Element {
     use_context_provider(|| state);
 
     use_effect(move || {
-        if *state.is_authenticated.read() && state.semesters.read().is_empty() {
+        if *state.is_authenticated.read()
+            && !*state.rush_mode.read()
+            && !*state.schedule_loaded.read()
+        {
+            let tab = *state.active_tab.read();
             spawn(async move {
-                state.refresh_all().await;
+                state.ensure_tab_loaded(tab).await;
             });
         }
     });
@@ -163,11 +167,11 @@ fn AuthenticatedShell() -> Element {
                     }
                     button {
                         class: "circle-btn",
-                        title: "Tải lại dữ liệu",
+                        title: "Tải lại mục hiện tại",
                         disabled: loading,
                         onclick: move |_| {
                             spawn(async move {
-                                state.refresh_all().await;
+                                state.refresh_active_tab().await;
                             });
                         },
                         IconRefresh { size: 17, spinning: loading }

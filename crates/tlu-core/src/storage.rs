@@ -131,10 +131,48 @@ pub fn load_pinned_courses() -> TluResult<Vec<PinnedCourse>> {
 }
 
 
-/// Delete all locally cached application data (session, offline registration cache, pinned list).
+const LOG_FILE: &str = "app_logs.json";
+const LAST_PROFILE_FILE: &str = "last_profile.json";
+
+/// Path for persisted diagnostic log file inside the app sandbox.
+pub fn log_file_path() -> TluResult<PathBuf> {
+    Ok(app_dir()?.join(LOG_FILE))
+}
+
+fn last_profile_path() -> TluResult<PathBuf> {
+    Ok(app_dir()?.join(LAST_PROFILE_FILE))
+}
+
+/// Save last known `StudentUser` (including `person_id`) locally so rush-hour re-login
+/// can jump straight into course registration without waiting on `getCurrentUser`.
+pub fn save_last_profile(user: &crate::models::StudentUser) -> TluResult<()> {
+    let path = last_profile_path()?;
+    let json = serde_json::to_string(user).map_err(|e| TluError::Storage(e.to_string()))?;
+    fs::write(path, json).map_err(|e| TluError::Storage(e.to_string()))
+}
+
+/// Load last known `StudentUser` if its `student_code` matches.
+pub fn load_last_profile(student_code: &str) -> Option<crate::models::StudentUser> {
+    let path = last_profile_path().ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    let user = serde_json::from_str::<crate::models::StudentUser>(&raw).ok()?;
+    if user.student_code.eq_ignore_ascii_case(student_code.trim()) && user.person_id > 0 {
+        Some(user)
+    } else {
+        None
+    }
+}
+
+/// Delete all locally cached application data (session, offline registration cache, pinned list, profile cache, logs).
 /// Required to satisfy App Store privacy & on-device data deletion controls.
 pub fn clear_all_local_data() -> TluResult<()> {
-    for path_res in [session_path(), reg_cache_path(), pinned_path()] {
+    for path_res in [
+        session_path(),
+        reg_cache_path(),
+        pinned_path(),
+        last_profile_path(),
+        log_file_path(),
+    ] {
         if let Ok(path) = path_res {
             if path.exists() {
                 let _ = fs::remove_file(path);

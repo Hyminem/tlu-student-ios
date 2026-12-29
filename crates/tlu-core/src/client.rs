@@ -110,6 +110,12 @@ impl TluClient {
 
         for (idx, host) in hosts.iter().enumerate() {
             let url = format!("{host}/education/oauth/token");
+            let started = std::time::Instant::now();
+            crate::logger::log_info(
+                crate::logger::LogCategory::Auth,
+                format!("Đăng nhập POST {host}/education/oauth/token"),
+                "",
+            );
             let attempt_res = self
                 .fast_http
                 .post(&url)
@@ -118,32 +124,66 @@ impl TluClient {
                 .send()
                 .await;
 
+            let ms = started.elapsed().as_millis();
             match attempt_res {
                 Ok(resp) => {
                     let status = resp.status();
                     let body = match resp.text().await {
                         Ok(t) => t,
                         Err(e) => {
-                            last_err = TluError::Network(format_reqwest_error(&e));
+                            let msg = format_reqwest_error(&e);
+                            crate::logger::log_error(
+                                crate::logger::LogCategory::Auth,
+                                format!("Lỗi đọc phản hồi đăng nhập ({ms}ms)"),
+                                &msg,
+                            );
+                            last_err = TluError::Network(msg);
                             continue;
                         }
                     };
 
                     if status.is_success() {
-                        let token = parse_auth_token(&body)?;
-                        self.base_url = host.clone();
-                        self.token = Some(token.clone());
-                        return Ok(token);
+                        match parse_auth_token(&body) {
+                            Ok(token) => {
+                                crate::logger::log_info(
+                                    crate::logger::LogCategory::Auth,
+                                    format!("Đăng nhập thành công ({}, {ms}ms)", status.as_u16()),
+                                    format!("host={host}"),
+                                );
+                                self.base_url = host.clone();
+                                self.token = Some(token.clone());
+                                return Ok(token);
+                            }
+                            Err(e) => {
+                                crate::logger::log_error(
+                                    crate::logger::LogCategory::Auth,
+                                    format!("Lỗi parse token đăng nhập ({ms}ms)"),
+                                    format!("{e} | body={body}"),
+                                );
+                                return Err(e);
+                            }
+                        }
                     }
 
                     let err = map_login_error(status.as_u16(), &body);
+                    crate::logger::log_error(
+                        crate::logger::LogCategory::Auth,
+                        format!("Đăng nhập thất bại HTTP {} ({ms}ms)", status.as_u16()),
+                        format!("{err} | body={body}"),
+                    );
                     if !is_retryable_error(&err) {
                         return Err(err);
                     }
                     last_err = err;
                 }
                 Err(e) => {
-                    last_err = TluError::Network(format_reqwest_error(&e));
+                    let msg = format_reqwest_error(&e);
+                    crate::logger::log_error(
+                        crate::logger::LogCategory::Auth,
+                        format!("Lỗi mạng khi đăng nhập ({ms}ms)"),
+                        format!("host={host} | {msg}"),
+                    );
+                    last_err = TluError::Network(msg);
                 }
             }
 
@@ -421,6 +461,11 @@ impl TluClient {
         raw_course_json: &Value,
     ) -> TluResult<RegistrationActionResult> {
         let path = format!("/education/api/cs_reg_mongo/add-register/{person_id}/{period_id}");
+        let course_code = raw_course_json
+            .get("code")
+            .and_then(Value::as_str)
+            .or_else(|| raw_course_json.get("displayName").and_then(Value::as_str))
+            .unwrap_or("unknown");
         let text = self
             .send_json_with_client(
                 &self.http,
@@ -430,11 +475,32 @@ impl TluClient {
                 false,
             )
             .await?;
-        let res = parse_registration_action(&text)?;
-        if !res.success {
-            return Err(TluError::RegistrationFailed(res.message));
+        match parse_registration_action(&text) {
+            Ok(res) if res.success => {
+                crate::logger::log_info(
+                    crate::logger::LogCategory::Reg,
+                    format!("Đăng ký thành công: {course_code}"),
+                    format!("msg={} | raw={text}", res.message),
+                );
+                Ok(res)
+            }
+            Ok(res) => {
+                crate::logger::log_warn(
+                    crate::logger::LogCategory::Reg,
+                    format!("Server từ chối đăng ký {course_code}: {}", res.message),
+                    format!("raw={text}"),
+                );
+                Err(TluError::RegistrationFailed(res.message))
+            }
+            Err(e) => {
+                crate::logger::log_error(
+                    crate::logger::LogCategory::Reg,
+                    format!("Lỗi phân tích phản hồi đăng ký {course_code}"),
+                    format!("{e} | raw={text}"),
+                );
+                Err(e)
+            }
         }
-        Ok(res)
     }
 
     async fn get_text(&self, path: &str) -> TluResult<String> {
@@ -461,18 +527,42 @@ impl TluClient {
         let mut last_err = TluError::Network("Không có máy chủ khả dụng".to_string());
         for (idx, host) in hosts.iter().enumerate() {
             let url = format!("{host}{path}");
+            let started = std::time::Instant::now();
             match client.get(&url).headers(headers.clone()).send().await {
-                Ok(resp) => match handle_response_text(resp).await {
-                    Ok(body) => return Ok(body),
-                    Err(e) => {
-                        if !is_retryable_error(&e) {
-                            return Err(e);
+                Ok(resp) => {
+                    let status_code = resp.status().as_u16();
+                    let ms = started.elapsed().as_millis();
+                    match handle_response_text(resp).await {
+                        Ok(body) => {
+                            crate::logger::log_info(
+                                crate::logger::LogCategory::Api,
+                                format!("GET {path} → {status_code} ({ms}ms, {}B)", body.len()),
+                                "",
+                            );
+                            return Ok(body);
                         }
-                        last_err = e;
+                        Err(e) => {
+                            crate::logger::log_error(
+                                crate::logger::LogCategory::Api,
+                                format!("GET {path} → lỗi HTTP {status_code} ({ms}ms)"),
+                                e.to_string(),
+                            );
+                            if !is_retryable_error(&e) {
+                                return Err(e);
+                            }
+                            last_err = e;
+                        }
                     }
-                },
+                }
                 Err(e) => {
-                    last_err = TluError::Network(format_reqwest_error(&e));
+                    let ms = started.elapsed().as_millis();
+                    let msg = format_reqwest_error(&e);
+                    crate::logger::log_error(
+                        crate::logger::LogCategory::Api,
+                        format!("GET {path} → lỗi mạng ({ms}ms)"),
+                        format!("host={host} | {msg}"),
+                    );
+                    last_err = TluError::Network(msg);
                 }
             }
             if idx + 1 < hosts.len() {
@@ -510,9 +600,16 @@ impl TluClient {
             vec![self.base_url.clone()]
         };
 
+        let cat = if path.contains("cs_reg_mongo") {
+            crate::logger::LogCategory::Reg
+        } else {
+            crate::logger::LogCategory::Api
+        };
+
         let mut last_err = TluError::Network("Không có máy chủ khả dụng".to_string());
         for (idx, host) in hosts.iter().enumerate() {
             let url = format!("{host}{path}");
+            let started = std::time::Instant::now();
             match client
                 .request(method.clone(), &url)
                 .headers(headers.clone())
@@ -520,17 +617,40 @@ impl TluClient {
                 .send()
                 .await
             {
-                Ok(resp) => match handle_response_text(resp).await {
-                    Ok(text) => return Ok(text),
-                    Err(e) => {
-                        if !is_retryable_error(&e) {
-                            return Err(e);
+                Ok(resp) => {
+                    let status_code = resp.status().as_u16();
+                    let ms = started.elapsed().as_millis();
+                    match handle_response_text(resp).await {
+                        Ok(text) => {
+                            crate::logger::log_info(
+                                cat,
+                                format!("{method} {path} → {status_code} ({ms}ms)"),
+                                format!("resp={text}"),
+                            );
+                            return Ok(text);
                         }
-                        last_err = e;
+                        Err(e) => {
+                            crate::logger::log_error(
+                                cat,
+                                format!("{method} {path} → lỗi HTTP {status_code} ({ms}ms)"),
+                                e.to_string(),
+                            );
+                            if !is_retryable_error(&e) {
+                                return Err(e);
+                            }
+                            last_err = e;
+                        }
                     }
-                },
+                }
                 Err(e) => {
-                    last_err = TluError::Network(format_reqwest_error(&e));
+                    let ms = started.elapsed().as_millis();
+                    let msg = format_reqwest_error(&e);
+                    crate::logger::log_error(
+                        cat,
+                        format!("{method} {path} → lỗi mạng ({ms}ms)"),
+                        format!("host={host} | {msg}"),
+                    );
+                    last_err = TluError::Network(msg);
                 }
             }
             if idx + 1 < hosts.len() {

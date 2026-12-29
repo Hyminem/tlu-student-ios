@@ -163,9 +163,13 @@ pub fn RegistrationView() -> Element {
                 }
             }
 
-            if from_cache {
+            if *state.rush_mode.read() {
+                div { class: "banner banner-info", style: "margin-top: 10px; font-size: 12px;",
+                    "Chế độ săn môn: đã bỏ qua tải lịch/điểm khi mở app — chỉ gửi duy nhất API đăng ký."
+                }
+            } else if from_cache {
                 div { class: "banner banner-info", style: "margin-top: 10px; font-size: 12.5px;",
-                    "Cổng trường đang nghẽn — app đang dùng danh sách lưu offline"
+                    "Đang dùng danh sách lớp lưu trên máy"
                     if let Some(ref lbl) = cache_label {
                         " ({lbl})"
                     }

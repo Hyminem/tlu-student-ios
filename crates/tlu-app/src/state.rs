@@ -80,6 +80,14 @@ pub struct AppState {
     pub hunt_status: Signal<Option<String>>,
     pub hunt_logs: Signal<Vec<String>>,
 
+    // Zero-waste rush-hour mode & lazy per-tab loading (avoids flooding school server on startup)
+    pub rush_mode: Signal<bool>,
+    pub schedule_loaded: Signal<bool>,
+    pub exams_loaded: Signal<bool>,
+    pub tuition_loaded: Signal<bool>,
+    pub grades_loaded: Signal<bool>,
+    pub reg_loaded: Signal<bool>,
+
     // iOS Local Notifications (3 days before exam, 30 min before class)
     pub notifications_enabled: Signal<bool>,
     pub scheduled_reminders: Signal<Vec<ScheduledReminder>>,
@@ -106,16 +114,30 @@ impl AppState {
 
         let mut initial_reg = None;
         let mut initial_cache_label = None;
+        let mut initial_reg_period_id = 0;
         if let Ok(Some(cached)) = storage::load_registration_cache(None) {
             initial_cache_label = Some(format_cache_time(cached.saved_at_ms));
+            initial_reg_period_id = cached.period_id;
             initial_reg = Some(cached.data);
         }
 
         let initial_pinned = storage::load_pinned_courses().unwrap_or_default();
+        if let Some(first_pin) = initial_pinned.first() {
+            if first_pin.period_id != 0 {
+                initial_reg_period_id = first_pin.period_id;
+            }
+        }
+        let has_pinned = !initial_pinned.is_empty();
+        let initial_tab = if has_pinned {
+            AppTab::Registration
+        } else {
+            AppTab::Schedule
+        };
+        let initial_from_cache = has_pinned && initial_reg.is_some();
 
         Self {
             is_authenticated: use_signal(|| is_auth),
-            active_tab: use_signal(|| AppTab::Schedule),
+            active_tab: use_signal(|| initial_tab),
             schedule_mode: use_signal(|| ScheduleMode::Today),
             client: use_signal(|| initial_client),
             user: use_signal(|| initial_user),
@@ -132,14 +154,20 @@ impl AppState {
             tuition: use_signal(|| None),
             grades: use_signal(Vec::new),
             education_program: use_signal(|| None),
-            selected_reg_period_id: use_signal(|| 0),
+            selected_reg_period_id: use_signal(|| initial_reg_period_id),
             registration: use_signal(|| initial_reg),
             reg_cache_label: use_signal(|| initial_cache_label),
-            reg_from_offline_cache: use_signal(|| false),
+            reg_from_offline_cache: use_signal(|| initial_from_cache),
             pinned_courses: use_signal(|| initial_pinned),
             hunt_running: use_signal(|| false),
             hunt_status: use_signal(|| None),
             hunt_logs: use_signal(Vec::new),
+            rush_mode: use_signal(|| has_pinned),
+            schedule_loaded: use_signal(|| false),
+            exams_loaded: use_signal(|| false),
+            tuition_loaded: use_signal(|| false),
+            grades_loaded: use_signal(|| false),
+            reg_loaded: use_signal(|| false),
             notifications_enabled: use_signal(|| true),
             scheduled_reminders: use_signal(Vec::new),
             show_notifications_panel: use_signal(|| false),
@@ -189,7 +217,13 @@ impl AppState {
     }
 
     pub fn push_hunt_log(mut self, msg: impl Into<String>) {
-        let entry = format!("[{}] {}", vn_time_now(), msg.into());
+        let text = msg.into();
+        if text.starts_with("Lỗi ") || text.starts_with("Bỏ qua ") || text.contains("Không thể") {
+            tlu_core::log_warn(tlu_core::LogCategory::Reg, &text, "");
+        } else {
+            tlu_core::log_info(tlu_core::LogCategory::Reg, &text, "");
+        }
+        let entry = format!("[{}] {}", vn_time_now(), text);
         let mut logs = self.hunt_logs.write();
         logs.insert(0, entry);
         if logs.len() > 20 {
@@ -236,7 +270,12 @@ impl AppState {
 
         let reminders =
             build_upcoming_reminders(Utc::now(), current_sem, &courses, &hours, &exams);
-        let _ = sync_ios_notifications(&reminders);
+        let scheduled = sync_ios_notifications(&reminders);
+        tlu_core::log_info(
+            tlu_core::LogCategory::Notif,
+            format!("Đồng bộ thông báo: {} mục ({scheduled} lịch hẹn iOS)", reminders.len()),
+            "",
+        );
         self.scheduled_reminders.set(reminders);
     }
 
@@ -256,6 +295,7 @@ impl AppState {
     }
 
     pub fn delete_all_data_and_logout(mut self) {
+        tlu_core::clear_logs();
         let _ = storage::clear_all_local_data();
         sync_ios_notifications(&[]);
         self.pinned_courses.set(Vec::new());
@@ -281,9 +321,13 @@ impl AppState {
         self.tuition.set(None);
         self.grades.set(Vec::new());
         self.education_program.set(None);
-        self.registration.set(None);
         self.hunt_status.set(None);
         self.hunt_logs.set(Vec::new());
+        self.schedule_loaded.set(false);
+        self.exams_loaded.set(false);
+        self.tuition_loaded.set(false);
+        self.grades_loaded.set(false);
+        self.reg_loaded.set(false);
         self.show_notifications_panel.set(false);
         self.error_banner.set(None);
         self.toast_message.set(None);
@@ -294,6 +338,7 @@ impl AppState {
         base_url: String,
         username: String,
         password: String,
+        direct_to_registration: bool,
     ) {
         self.loading.set(true);
         self.error_banner.set(None);
@@ -301,25 +346,68 @@ impl AppState {
 
         let mut cli = TluClient::new(base_url.clone());
         match cli.login(&username, &password).await {
-            Ok(token) => match cli.get_current_user().await {
-                Ok(profile) => {
-                    let resolved_url = cli.base_url().to_string();
-                    let _ = storage::save_session(&SavedSession {
-                        base_url: resolved_url,
-                        token,
-                        user: profile.clone(),
-                    });
-                    self.session_credentials
-                        .set(Some((username.clone(), password.clone())));
-                    self.client.set(cli);
-                    self.user.set(Some(profile));
-                    self.is_authenticated.set(true);
-                    self.refresh_all().await;
+            Ok(token) => {
+                // In direct-to-registration rush mode, reuse cached person_id for this student code
+                // so we avoid even an extra `getCurrentUser` call while the portal is congested.
+                let profile_res = if direct_to_registration {
+                    if let Some(cached_user) = storage::load_last_profile(&username) {
+                        tlu_core::log_info(
+                            tlu_core::LogCategory::Auth,
+                            "Dùng person_id đã lưu (bỏ qua getCurrentUser để vào săn môn ngay)",
+                            format!("person_id={}", cached_user.person_id),
+                        );
+                        Ok(cached_user)
+                    } else {
+                        cli.get_current_user().await
+                    }
+                } else {
+                    cli.get_current_user().await
+                };
+
+                match profile_res {
+                    Ok(profile) => {
+                        let resolved_url = cli.base_url().to_string();
+                        let _ = storage::save_last_profile(&profile);
+                        let _ = storage::save_session(&SavedSession {
+                            base_url: resolved_url,
+                            token,
+                            user: profile.clone(),
+                        });
+                        self.session_credentials
+                            .set(Some((username.clone(), password.clone())));
+                        self.client.set(cli);
+                        self.user.set(Some(profile));
+                        self.is_authenticated.set(true);
+
+                        if direct_to_registration {
+                            self.rush_mode.set(true);
+                            self.active_tab.set(AppTab::Registration);
+                            tlu_core::log_info(
+                                tlu_core::LogCategory::Reg,
+                                "Vào thẳng chế độ săn môn (0 API nền)",
+                                "",
+                            );
+                            self.toast_message.set(Some(
+                                "Đã đăng nhập chế độ săn môn — chỉ gửi API đăng ký khi bạn bấm Săn môn."
+                                    .to_string(),
+                            ));
+                        } else {
+                            let has_pinned = !self.pinned_courses.read().is_empty();
+                            if has_pinned {
+                                self.rush_mode.set(true);
+                                self.active_tab.set(AppTab::Registration);
+                            } else {
+                                self.rush_mode.set(false);
+                                self.active_tab.set(AppTab::Schedule);
+                                self.ensure_tab_loaded(AppTab::Schedule).await;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.error_banner.set(Some(e.to_string()));
+                    }
                 }
-                Err(e) => {
-                    self.error_banner.set(Some(e.to_string()));
-                }
-            },
+            }
             Err(e) => {
                 self.error_banner.set(Some(e.to_string()));
             }
@@ -348,12 +436,19 @@ impl AppState {
         false
     }
 
-    pub async fn refresh_all(mut self) {
-        self.loading.set(true);
-        self.error_banner.set(None);
+    /// Load semester metadata + course hours once on demand (shared by Schedule, Exams, Registration).
+    async fn ensure_semesters_loaded(&mut self) -> Option<tlu_core::Semester> {
+        if !self.semesters.read().is_empty() {
+            let sem_id = *self.selected_semester_id.read();
+            let list = self.semesters.read().clone();
+            return list
+                .iter()
+                .find(|s| s.id == sem_id)
+                .cloned()
+                .or_else(|| list.first().cloned());
+        }
 
         let cli = self.client.read().clone();
-
         let current_sem = cli.get_current_semester().await.ok();
         let years = cli.get_school_years().await.unwrap_or_default();
         let mut sems = flatten_semesters(&years);
@@ -374,42 +469,109 @@ impl AppState {
             self.course_hours.set(hours);
         }
 
-        if let Some(sem) = target_sem {
-            let sem_id = sem.id;
-            self.selected_semester_id.set(sem_id);
+        if let Some(ref sem) = target_sem {
+            self.selected_semester_id.set(sem.id);
             self.selected_week
-                .set(academic_week_for_date(&sem, today_vn()));
-
-            match cli.get_schedule(sem_id).await {
-                Ok(list) => self.courses.set(list),
-                Err(e) => self.error_banner.set(Some(e.to_string())),
-            }
-
-            self.load_exams_for_semester(sem_id).await;
-
-            if let Some(period) = pick_main_register_period(&sem.register_periods) {
-                self.selected_reg_period_id.set(period.id);
-                self.load_registration_for_period(period.id).await;
-            }
+                .set(academic_week_for_date(sem, today_vn()));
         }
+        target_sem
+    }
 
-        if let Ok(t) = cli.get_tuition().await {
-            self.tuition.set(Some(t));
+    /// Lazily load ONLY the data required for `tab` if not yet fetched.
+    /// In `rush_mode`, `AppTab::Registration` does NOT auto-fetch `findByPeriod` so zero
+    /// extra traffic is sent during registration rush hour.
+    pub async fn ensure_tab_loaded(mut self, tab: AppTab) {
+        if !*self.is_authenticated.read() {
+            return;
         }
-
-        let loaded_grades = match cli.get_grades().await {
-            Ok(g) => {
-                self.grades.set(g.clone());
-                g
+        let already = match tab {
+            AppTab::Schedule => *self.schedule_loaded.read(),
+            AppTab::Exams => *self.exams_loaded.read(),
+            AppTab::Registration => {
+                *self.reg_loaded.read()
+                    || (*self.rush_mode.read()
+                        && (self.registration.read().is_some()
+                            || !self.pinned_courses.read().is_empty()))
             }
-            Err(_) => Vec::new(),
+            AppTab::Tuition => *self.tuition_loaded.read(),
+            AppTab::Grades => *self.grades_loaded.read(),
         };
+        if already {
+            return;
+        }
+        self.load_tab_data(tab).await;
+    }
 
-        if let Ok(prog) = cli.get_education_program(&loaded_grades).await {
-            self.education_program.set(Some(prog));
+    /// Refresh ONLY the currently active tab (instead of firing 11 API requests across all tabs).
+    pub async fn refresh_active_tab(mut self) {
+        let tab = *self.active_tab.read();
+        self.load_tab_data(tab).await;
+    }
+
+    async fn load_tab_data(&mut self, tab: AppTab) {
+        self.loading.set(true);
+        self.error_banner.set(None);
+        let cli = self.client.read().clone();
+
+        match tab {
+            AppTab::Schedule => {
+                if let Some(sem) = self.ensure_semesters_loaded().await {
+                    match cli.get_schedule(sem.id).await {
+                        Ok(list) => {
+                            self.courses.set(list);
+                            self.schedule_loaded.set(true);
+                            self.sync_notifications();
+                        }
+                        Err(e) => self.error_banner.set(Some(e.to_string())),
+                    }
+                }
+            }
+            AppTab::Exams => {
+                if let Some(sem) = self.ensure_semesters_loaded().await {
+                    self.load_exams_for_semester(sem.id).await;
+                    self.exams_loaded.set(true);
+                }
+            }
+            AppTab::Registration => {
+                let mut period_id = *self.selected_reg_period_id.read();
+                if period_id == 0 {
+                    if let Some(sem) = self.ensure_semesters_loaded().await {
+                        if let Some(p) = pick_main_register_period(&sem.register_periods) {
+                            period_id = p.id;
+                            self.selected_reg_period_id.set(period_id);
+                        }
+                    }
+                }
+                if period_id != 0 {
+                    self.load_registration_for_period(period_id).await;
+                    self.reg_loaded.set(true);
+                }
+            }
+            AppTab::Tuition => match cli.get_tuition().await {
+                Ok(t) => {
+                    self.tuition.set(Some(t));
+                    self.tuition_loaded.set(true);
+                }
+                Err(e) => self.error_banner.set(Some(e.to_string())),
+            },
+            AppTab::Grades => {
+                let loaded_grades = match cli.get_grades().await {
+                    Ok(g) => {
+                        self.grades.set(g.clone());
+                        self.grades_loaded.set(true);
+                        g
+                    }
+                    Err(e) => {
+                        self.error_banner.set(Some(e.to_string()));
+                        Vec::new()
+                    }
+                };
+                if let Ok(prog) = cli.get_education_program(&loaded_grades).await {
+                    self.education_program.set(Some(prog));
+                }
+            }
         }
 
-        self.sync_notifications();
         self.loading.set(false);
     }
 
@@ -731,8 +893,21 @@ impl AppState {
                 if !currently_selected {
                     self.unpin_class_by_id(class_id);
                 }
+                if let Some(ref mut data) = *self.registration.write() {
+                    for s in &mut data.subjects {
+                        for c in &mut s.classes {
+                            if c.id == class_id {
+                                c.is_selected = !currently_selected;
+                                if currently_selected {
+                                    c.number_student = (c.number_student - 1).max(0);
+                                } else {
+                                    c.number_student += 1;
+                                }
+                            }
+                        }
+                    }
+                }
                 self.toast_message.set(Some(action.message));
-                self.load_registration_for_period(period_id).await;
             }
             Err(TluError::SessionExpired) => {
                 if self.try_silent_reauth().await {
@@ -749,8 +924,21 @@ impl AppState {
                             if !currently_selected {
                                 self.unpin_class_by_id(class_id);
                             }
+                            if let Some(ref mut data) = *self.registration.write() {
+                                for s in &mut data.subjects {
+                                    for c in &mut s.classes {
+                                        if c.id == class_id {
+                                            c.is_selected = !currently_selected;
+                                            if currently_selected {
+                                                c.number_student = (c.number_student - 1).max(0);
+                                            } else {
+                                                c.number_student += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             self.toast_message.set(Some(action.message));
-                            self.load_registration_for_period(period_id).await;
                         }
                         Err(e) => self.error_banner.set(Some(e.to_string())),
                     }

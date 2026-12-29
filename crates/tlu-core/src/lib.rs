@@ -3,6 +3,7 @@ pub mod conflict;
 pub mod demo;
 pub mod error;
 pub mod gpa;
+pub mod logger;
 pub mod models;
 pub mod notifications;
 pub mod program;
@@ -21,6 +22,10 @@ pub use gpa::{
     analyze_gpa_improvement, calculate_gpa, gpa4_to_letter, simulate_gpa_with_overrides,
     CustomSimulationResult, GpaImprovementAnalysis, GpaSummary, RetakeCandidate, RetakePlan,
     RetakePlanItem, SemesterGpa,
+};
+pub use logger::{
+    clear_logs, export_logs_text, get_logs, log_error, log_info, log_warn, redact_sensitive,
+    LogCategory, LogEntry, LogLevel,
 };
 pub use models::*;
 pub use notifications::{
@@ -518,6 +523,29 @@ mod tests {
         assert_eq!(reg_split, 8);
         assert_eq!(class_phase(&p1_cls, reg_split), StudyPhase::Phase1);
         assert_eq!(class_phase(&p2_cls, reg_split), StudyPhase::Phase2);
+    }
+
+    #[test]
+    fn redacts_secrets_and_exports_diagnostic_logs() {
+        let scrubbed = redact_sensitive(
+            r#"POST auth password=MySecret123&grant_type=password {"access_token":"tok_abc","refresh_token":"ref_xyz"} Bearer secret_jwt_999"#,
+        );
+        assert!(!scrubbed.contains("MySecret123"));
+        assert!(!scrubbed.contains("tok_abc"));
+        assert!(!scrubbed.contains("ref_xyz"));
+        assert!(!scrubbed.contains("secret_jwt_999"));
+        assert!(scrubbed.contains("[REDACTED]"));
+
+        log_error(
+            LogCategory::Reg,
+            "Đăng ký thất bại CSE101",
+            "HTTP 502 Bad Gateway",
+        );
+        let entries = get_logs();
+        assert!(entries.iter().any(|e| e.message.contains("CSE101")));
+        let text = export_logs_text(&entries);
+        assert!(text.contains("ĐK MÔN"));
+        assert!(text.contains("HTTP 502 Bad Gateway"));
     }
 }
 
