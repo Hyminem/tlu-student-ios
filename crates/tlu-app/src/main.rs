@@ -221,94 +221,6 @@ fn AuthenticatedShell() -> Element {
             }
 
             main { class: "app-content",
-                // Quick 1-tap multi-account switcher panel
-                if show_accounts {
-                    div { class: "card", style: "background: var(--surface-2);",
-                        div { class: "row",
-                            div {
-                                div { style: "font-weight: 600; font-size: 15px;",
-                                    "Chuyển nhanh tài khoản"
-                                }
-                                div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
-                                    "Các tài khoản đã lưu đều giữ nguyên khi chuyển đổi"
-                                }
-                            }
-                            button {
-                                class: "chip",
-                                style: "padding: 5px 10px; font-size: 12px;",
-                                onclick: move |_| state.show_accounts_panel.set(false),
-                                "Đóng"
-                            }
-                        }
-
-                        div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 8px;",
-                            for acc in &saved_accounts {
-                                {
-                                    let is_current = acc.student_code.eq_ignore_ascii_case(&active_student_code);
-                                    let acc_target = acc.clone();
-                                    let del_code = acc.student_code.clone();
-                                    let del_url = acc.base_url.clone();
-                                    rsx! {
-                                        div {
-                                            key: "sw-{acc.student_code}-{acc.base_url}",
-                                            style: "display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 9px 11px;",
-                                            button {
-                                                disabled: loading || is_current,
-                                                style: "flex: 1; min-width: 0; border: none; background: transparent; color: inherit; text-align: left; padding: 0; cursor: pointer;",
-                                                onclick: move |_| {
-                                                    let target = acc_target.clone();
-                                                    let rush = *state.rush_mode.read();
-                                                    spawn(async move {
-                                                        state.switch_to_saved_account(target, rush).await;
-                                                    });
-                                                },
-                                                div { class: "row-start", style: "gap: 6px;",
-                                                    span { style: "font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
-                                                        if !acc.student_name.is_empty() {
-                                                            "{acc.student_name}"
-                                                        } else {
-                                                            "{acc.student_code}"
-                                                        }
-                                                    }
-                                                    if is_current {
-                                                        span { class: "pill pill-green", style: "padding: 1px 6px; font-size: 10px;",
-                                                            "Đang dùng"
-                                                        }
-                                                    }
-                                                }
-                                                div { class: "muted", style: "font-size: 11.5px; margin-top: 2px;",
-                                                    if !acc.class_name.is_empty() {
-                                                        "{acc.class_name} • {acc.student_code}"
-                                                    } else {
-                                                        "MSV: {acc.student_code}"
-                                                    }
-                                                }
-                                            }
-                                            if !is_current {
-                                                button {
-                                                    class: "chip",
-                                                    style: "padding: 4px 8px; font-size: 11px; color: var(--red);",
-                                                    onclick: move |_| {
-                                                        state.remove_saved_account_entry(del_code.clone(), del_url.clone());
-                                                    },
-                                                    "✕"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            button {
-                                class: "chip",
-                                style: "width: 100%; justify-content: center; padding: 8px 12px; font-size: 12.5px;",
-                                onclick: move |_| state.logout(),
-                                "+ Thêm / Đăng nhập tài khoản khác"
-                            }
-                        }
-                    }
-                }
-
                 // Collapsible Native iOS Local Notifications Panel (today + tomorrow classes + upcoming exams)
                 if show_notif {
                     div { class: "card", style: "background: var(--surface-2);",
@@ -422,6 +334,100 @@ fn AuthenticatedShell() -> Element {
             }
 
             TabBar {}
+
+            if show_accounts {
+                div {
+                    class: "modal-popup-backdrop",
+                    onclick: move |_| state.show_accounts_panel.set(false),
+                    div {
+                        class: "modal-popup",
+                        onclick: move |e| e.stop_propagation(),
+
+                        div { class: "row",
+                            div {
+                                div { style: "font-weight: 700; font-size: 15.5px;",
+                                    "Chuyển nhanh tài khoản"
+                                }
+                                div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
+                                    "Chạm để chuyển ngay sang tài khoản khác"
+                                }
+                            }
+                            button {
+                                class: "chip",
+                                style: "padding: 5px 10px; font-size: 12px;",
+                                onclick: move |_| state.show_accounts_panel.set(false),
+                                "Đóng"
+                            }
+                        }
+
+                        div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 8px; margin-top: 12px;",
+                            for acc in &saved_accounts {
+                                {
+                                    let is_current = acc.student_code.eq_ignore_ascii_case(&active_student_code);
+                                    let acc_target = acc.clone();
+                                    let del_code = acc.student_code.clone();
+                                    let del_url = acc.base_url.clone();
+                                    rsx! {
+                                        div {
+                                            key: "sw-{acc.student_code}-{acc.base_url}",
+                                            style: "display: flex; align-items: center; gap: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px;",
+                                            button {
+                                                disabled: loading || is_current,
+                                                style: "flex: 1; min-width: 0; border: none; background: transparent; color: inherit; text-align: left; padding: 0; cursor: pointer;",
+                                                onclick: move |_| {
+                                                    let target = acc_target.clone();
+                                                    let rush = *state.rush_mode.read();
+                                                    spawn(async move {
+                                                        state.switch_to_saved_account(target, rush).await;
+                                                    });
+                                                },
+                                                div { class: "row-start", style: "gap: 6px;",
+                                                    span { style: "font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
+                                                        if !acc.student_name.is_empty() {
+                                                            "{acc.student_name}"
+                                                        } else {
+                                                            "{acc.student_code}"
+                                                        }
+                                                    }
+                                                    if is_current {
+                                                        span { class: "pill pill-green", style: "padding: 1px 6px; font-size: 10px;",
+                                                            "Đang dùng"
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
+                                                    if !acc.class_name.is_empty() {
+                                                        "{acc.class_name} • {acc.student_code}"
+                                                    } else {
+                                                        "MSV: {acc.student_code}"
+                                                    }
+                                                }
+                                            }
+                                            if !is_current {
+                                                button {
+                                                    class: "chip",
+                                                    style: "padding: 4px 8px; font-size: 11px; color: var(--red);",
+                                                    onclick: move |_| {
+                                                        state.remove_saved_account_entry(del_code.clone(), del_url.clone());
+                                                    },
+                                                    "✕"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            button {
+                                class: "chip",
+                                style: "width: 100%; justify-content: center; padding: 9px 12px; font-size: 12.5px; margin-top: 4px;",
+                                onclick: move |_| state.logout(),
+                                "+ Thêm / Đăng nhập tài khoản khác"
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

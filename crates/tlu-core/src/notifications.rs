@@ -112,11 +112,7 @@ pub fn format_reminder_display(r: &ScheduledReminder, now_utc: DateTime<Utc>) ->
                 Some(d) => d.format("%d/%m").to_string(),
                 None => String::new(),
             };
-            let fire_short = r.fire_label.split_whitespace().next().unwrap_or(&r.fire_label);
-            format!(
-                "{} {} • Phòng {} • Báo lúc {}",
-                day_prefix, r.time_label, r.room, fire_short
-            )
+            format!("{} {} • Phòng {}", day_prefix, r.time_label, r.room)
         }
         ReminderKind::ExamThreeDaysBefore => {
             let date_part = event_dt
@@ -130,10 +126,7 @@ pub fn format_reminder_display(r: &ScheduledReminder, now_utc: DateTime<Utc>) ->
             } else {
                 format!(", {}", r.extra_note)
             };
-            format!(
-                "Thi {} {} • Phòng {}{} • Báo lúc {}",
-                r.time_label, date_part, r.room, extra, r.fire_label
-            )
+            format!("Thi {} {} • Phòng {}{}", r.time_label, date_part, r.room, extra)
         }
     };
 

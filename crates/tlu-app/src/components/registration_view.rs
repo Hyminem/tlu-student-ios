@@ -6,7 +6,7 @@ use tlu_core::{
 };
 
 use crate::components::icons::{
-    GeminiSparkle, IconAlert, IconBookmark, IconRegister, IconSearch,
+    GeminiSparkle, IconAlert, IconBookmark, IconChevronRight, IconRegister, IconSearch,
 };
 use crate::components::week_grid::{entry_has_conflict, GridEntry, GridKind, WeekGrid};
 use crate::state::AppState;
@@ -14,9 +14,31 @@ use crate::state::AppState;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegFilter {
     All,
+    NoConflict,
+    Available,
     Pinned,
     Selected,
-    Available,
+}
+
+fn short_day_label(day: u8) -> &'static str {
+    match day {
+        2 => "T2",
+        3 => "T3",
+        4 => "T4",
+        5 => "T5",
+        6 => "T6",
+        7 => "T7",
+        8 => "CN",
+        _ => "?",
+    }
+}
+
+fn short_phase_label(phase: StudyPhase) -> &'static str {
+    match phase {
+        StudyPhase::Phase1 => "GĐ 1",
+        StudyPhase::Phase2 => "GĐ 2",
+        StudyPhase::FullSemester => "Cả kỳ",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +66,14 @@ impl PhaseFilter {
     }
 }
 
+struct EvaluatedClass<'a> {
+    cls: &'a RegistrationClass,
+    conflicts: Vec<ScheduleConflict>,
+    has_conflict: bool,
+    is_pinned: bool,
+    phase: StudyPhase,
+}
+
 #[component]
 pub fn RegistrationView() -> Element {
     let state = use_context::<AppState>();
@@ -52,6 +82,8 @@ pub fn RegistrationView() -> Element {
     let mut phase_filter = use_signal(|| PhaseFilter::All);
     let mut show_planned = use_signal(|| true);
     let mut planned_selected = use_signal(|| Option::<GridEntry>::None);
+    let mut toggled_subjects = use_signal(Vec::<String>::new);
+    let mut expand_all = use_signal(|| false);
 
     let semesters = state.semesters.read().clone();
     let selected_period_id = *state.selected_reg_period_id.read();
@@ -136,6 +168,7 @@ pub fn RegistrationView() -> Element {
         .filter(|e| entry_has_conflict(e, &planned_entries))
         .count();
     let show_planned_now = *show_planned.read();
+    let expand_all_now = *expand_all.read();
 
     rsx! {
         // ====================================================================
@@ -246,6 +279,7 @@ pub fn RegistrationView() -> Element {
                 onclick: move |_| {
                     phase_filter.set(PhaseFilter::All);
                     planned_selected.set(None);
+                    toggled_subjects.write().clear();
                 },
                 "Tất cả"
             }
@@ -254,6 +288,7 @@ pub fn RegistrationView() -> Element {
                 onclick: move |_| {
                     phase_filter.set(PhaseFilter::Phase1);
                     planned_selected.set(None);
+                    toggled_subjects.write().clear();
                 },
                 "Giai đoạn 1"
             }
@@ -262,6 +297,7 @@ pub fn RegistrationView() -> Element {
                 onclick: move |_| {
                     phase_filter.set(PhaseFilter::Phase2);
                     planned_selected.set(None);
+                    toggled_subjects.write().clear();
                 },
                 "Giai đoạn 2"
             }
@@ -394,32 +430,55 @@ pub fn RegistrationView() -> Element {
             input {
                 class: "gm-search-input",
                 r#type: "search",
-                placeholder: "Tìm tên môn học hoặc mã lớp để ghim...",
+                placeholder: "Tìm tên môn học, mã lớp hoặc giảng viên...",
                 value: "{search}",
-                oninput: move |e| search.set(e.value()),
+                oninput: move |e| {
+                    search.set(e.value());
+                    toggled_subjects.write().clear();
+                },
             }
         }
 
         div { class: "chip-scroll",
             button {
                 class: if active_filter == RegFilter::All { "chip active" } else { "chip" },
-                onclick: move |_| filter.set(RegFilter::All),
+                onclick: move |_| {
+                    filter.set(RegFilter::All);
+                    toggled_subjects.write().clear();
+                },
                 "Tất cả"
             }
             button {
+                class: if active_filter == RegFilter::NoConflict { "chip active" } else { "chip" },
+                onclick: move |_| {
+                    filter.set(RegFilter::NoConflict);
+                    toggled_subjects.write().clear();
+                },
+                "Không trùng"
+            }
+            button {
+                class: if active_filter == RegFilter::Available { "chip active" } else { "chip" },
+                onclick: move |_| {
+                    filter.set(RegFilter::Available);
+                    toggled_subjects.write().clear();
+                },
+                "Còn chỗ"
+            }
+            button {
                 class: if active_filter == RegFilter::Pinned { "chip active" } else { "chip" },
-                onclick: move |_| filter.set(RegFilter::Pinned),
+                onclick: move |_| {
+                    filter.set(RegFilter::Pinned);
+                    toggled_subjects.write().clear();
+                },
                 "Đã ghim ({pinned_list.len()})"
             }
             button {
                 class: if active_filter == RegFilter::Selected { "chip active" } else { "chip" },
-                onclick: move |_| filter.set(RegFilter::Selected),
+                onclick: move |_| {
+                    filter.set(RegFilter::Selected);
+                    toggled_subjects.write().clear();
+                },
                 "Đã ĐK ({selected_classes.len()})"
-            }
-            button {
-                class: if active_filter == RegFilter::Available { "chip active" } else { "chip" },
-                onclick: move |_| filter.set(RegFilter::Available),
-                "Còn chỗ"
             }
         }
 
@@ -435,161 +494,326 @@ pub fn RegistrationView() -> Element {
                     }
                 }
             },
-            Some(data) => rsx! {
+            Some(ref data) => {
+                let mut visible_subjects = Vec::new();
                 for subject in &data.subjects {
-                    {
-                        let filtered_classes: Vec<&RegistrationClass> = subject
-                            .classes
-                            .iter()
-                            .filter(|cls| {
-                                let matches_query = query.is_empty()
-                                    || subject.subject_name.to_lowercase().contains(&query)
-                                    || cls.code.to_lowercase().contains(&query)
-                                    || cls.display_code.to_lowercase().contains(&query);
-                                let is_pinned = pinned_list.iter().any(|p| p.class.id == cls.id);
-                                let matches_filter = match active_filter {
-                                    RegFilter::All => true,
-                                    RegFilter::Pinned => is_pinned,
-                                    RegFilter::Selected => cls.is_selected,
-                                    RegFilter::Available => !cls.is_full && !cls.is_selected,
-                                };
-                                let cls_phase = class_phase(cls, planned_split);
-                                let matches_phase = active_phase.matches(cls_phase);
-                                matches_query && matches_filter && matches_phase
+                    let mut evals: Vec<EvaluatedClass<'_>> = subject
+                        .classes
+                        .iter()
+                        .filter_map(|cls| {
+                            let matches_query = query.is_empty()
+                                || subject.subject_name.to_lowercase().contains(&query)
+                                || cls.code.to_lowercase().contains(&query)
+                                || cls.display_code.to_lowercase().contains(&query)
+                                || cls.timetables.iter().any(|t| {
+                                    t.teacher_name.to_lowercase().contains(&query)
+                                        || t.room_name.to_lowercase().contains(&query)
+                                });
+                            if !matches_query {
+                                return None;
+                            }
+                            let phase = class_phase(cls, planned_split);
+                            if !active_phase.matches(phase) {
+                                return None;
+                            }
+                            let is_pinned = pinned_list.iter().any(|p| p.class.id == cls.id);
+                            let mut conflicts = detect_conflicts_against_selected(cls, &conflict_baseline);
+                            for c in detect_conflicts_against_enrolled(cls, &enrolled_courses) {
+                                if !conflicts.iter().any(|x| {
+                                    x.conflicting_subject == c.conflicting_subject
+                                        && x.day_of_week == c.day_of_week
+                                        && x.overlap_start_period == c.overlap_start_period
+                                }) {
+                                    conflicts.push(c);
+                                }
+                            }
+                            let has_conflict = !conflicts.is_empty() || cls.is_overlap_server;
+                            let matches_filter = match active_filter {
+                                RegFilter::All => true,
+                                RegFilter::NoConflict => !has_conflict || cls.is_selected,
+                                RegFilter::Available => !cls.is_full && !cls.is_selected,
+                                RegFilter::Pinned => is_pinned,
+                                RegFilter::Selected => cls.is_selected,
+                            };
+                            if !matches_filter {
+                                return None;
+                            }
+                            Some(EvaluatedClass {
+                                cls,
+                                conflicts,
+                                has_conflict,
+                                is_pinned,
+                                phase,
                             })
-                            .collect();
+                        })
+                        .collect();
 
-                        if filtered_classes.is_empty() {
-                            rsx! {}
-                        } else {
-                            rsx! {
-                                div { key: "{subject.subject_name}", class: "card",
-                                    div { class: "row",
-                                        div { style: "font-weight: 600; font-size: 15.5px; letter-spacing: -0.2px;",
-                                            "{subject.subject_name}"
-                                        }
-                                        span { class: "pill pill-gray", "{subject.credits} TC" }
-                                    }
+                    if !evals.is_empty() {
+                        // Đưa lớp đã ĐK -> đã ghim -> còn chỗ & không trùng lên đầu cho dễ chọn
+                        evals.sort_by(|a, b| {
+                            let rank = |e: &EvaluatedClass<'_>| -> u8 {
+                                if e.cls.is_selected {
+                                    0
+                                } else if e.is_pinned {
+                                    1
+                                } else if !e.cls.is_full && !e.has_conflict {
+                                    2
+                                } else if !e.cls.is_full {
+                                    3
+                                } else {
+                                    4
+                                }
+                            };
+                            rank(a).cmp(&rank(b)).then_with(|| a.cls.code.cmp(&b.cls.code))
+                        });
+                        visible_subjects.push((subject, evals));
+                    }
+                }
 
-                                    for cls in filtered_classes {
-                                        {
-                                            let mut conflicts: Vec<ScheduleConflict> =
-                                                detect_conflicts_against_selected(cls, &conflict_baseline);
-                                            for c in detect_conflicts_against_enrolled(cls, &enrolled_courses) {
-                                                if !conflicts.iter().any(|x| x.conflicting_subject == c.conflicting_subject && x.day_of_week == c.day_of_week && x.overlap_start_period == c.overlap_start_period) {
-                                                    conflicts.push(c);
+                let visible_count = visible_subjects.len();
+                let default_open = expand_all_now
+                    || !query.is_empty()
+                    || active_filter == RegFilter::Pinned
+                    || active_filter == RegFilter::Selected
+                    || visible_count <= 3;
+
+                rsx! {
+                    if visible_subjects.is_empty() {
+                        div { class: "card empty-state", style: "padding: 28px 18px;",
+                            div { style: "font-weight: 600; color: var(--text); font-size: 15px;",
+                                "Không có lớp phù hợp với bộ lọc"
+                            }
+                            div { class: "muted", style: "font-size: 12.5px;",
+                                "Thử đổi từ khóa tìm kiếm hoặc bỏ bớt bộ lọc để xem các lớp khác."
+                            }
+                            button {
+                                class: "chip active",
+                                style: "margin-top: 6px; padding: 7px 14px;",
+                                onclick: move |_| {
+                                    search.set(String::new());
+                                    filter.set(RegFilter::All);
+                                    phase_filter.set(PhaseFilter::All);
+                                    toggled_subjects.write().clear();
+                                },
+                                "Hiện tất cả lớp"
+                            }
+                        }
+                    } else {
+                        if visible_count > 3 {
+                            div { class: "row", style: "padding: 0 4px;",
+                                span { class: "muted", style: "font-size: 12px;",
+                                    "Chạm vào môn học để mở danh sách lớp ({visible_count} môn)"
+                                }
+                                button {
+                                    class: "chip",
+                                    style: "padding: 4px 10px; font-size: 11.5px;",
+                                    onclick: move |_| {
+                                        let next = !*expand_all.read();
+                                        expand_all.set(next);
+                                        toggled_subjects.write().clear();
+                                    },
+                                    if default_open { "Thu gọn hết" } else { "Mở tất cả" }
+                                }
+                            }
+                        }
+
+                        for (subject, evals) in visible_subjects {
+                            {
+                                let subj_name = subject.subject_name.clone();
+                                let toggle_key = subj_name.clone();
+                                let is_toggled = toggled_subjects.read().contains(&subj_name);
+                                let is_open = if is_toggled { !default_open } else { default_open };
+
+                                let total_cls = evals.len();
+                                let open_cls = evals.iter().filter(|e| !e.cls.is_full).count();
+                                let valid_cls = evals.iter().filter(|e| !e.cls.is_full && !e.has_conflict).count();
+                                let subj_selected = evals.iter().any(|e| e.cls.is_selected);
+                                let subj_pinned = evals.iter().any(|e| e.is_pinned);
+
+                                let card_cls = if subj_selected {
+                                    "reg-subject-card has-selected"
+                                } else if subj_pinned {
+                                    "reg-subject-card has-pinned"
+                                } else {
+                                    "reg-subject-card"
+                                };
+
+                                rsx! {
+                                    div { key: "{subj_name}", class: "{card_cls}",
+                                        button {
+                                            class: "reg-subject-head",
+                                            onclick: move |_| {
+                                                let mut list = toggled_subjects.write();
+                                                if let Some(pos) = list.iter().position(|x| x == &toggle_key) {
+                                                    list.remove(pos);
+                                                } else {
+                                                    list.push(toggle_key.clone());
+                                                }
+                                            },
+                                            div { style: "min-width: 0; flex: 1;",
+                                                div { class: "reg-subject-title", "{subject.subject_name}" }
+                                                div { class: "reg-subject-sub",
+                                                    "{subject.credits} TC • {open_cls}/{total_cls} lớp còn chỗ"
+                                                    if !subj_selected && valid_cls > 0 && valid_cls < open_cls {
+                                                        " • {valid_cls} không trùng"
+                                                    }
                                                 }
                                             }
-                                            let has_conflict = !conflicts.is_empty() || cls.is_overlap_server;
-                                            let cls_id = cls.id;
-                                            let cls_clone = cls.clone();
-                                            let is_selected = cls.is_selected;
-                                            let is_full = cls.is_full;
-                                            let is_pinned = pinned_list.iter().any(|p| p.class.id == cls_id);
-                                            let cls_phase = class_phase(cls, planned_split);
-                                            let phase_pill_cls = match cls_phase {
-                                                StudyPhase::Phase1 => "pill pill-blue",
-                                                StudyPhase::Phase2 => "pill pill-purple",
-                                                StudyPhase::FullSemester => "pill pill-gray",
-                                            };
-                                            let label_code = if !cls.display_code.is_empty() {
-                                                &cls.display_code
-                                            } else {
-                                                &cls.code
-                                            };
+                                            div { class: "reg-subject-right",
+                                                if subj_selected {
+                                                    span { class: "pill pill-green", "Đã ĐK" }
+                                                } else if subj_pinned {
+                                                    span { class: "pill pill-blue", "Đã ghim" }
+                                                } else if open_cls == 0 {
+                                                    span { class: "pill pill-red", "Hết chỗ" }
+                                                }
+                                                span {
+                                                    class: if is_open { "reg-chevron open" } else { "reg-chevron" },
+                                                    IconChevronRight { size: 17 }
+                                                }
+                                            }
+                                        }
 
-                                            rsx! {
-                                                div {
-                                                    key: "{cls.id}",
-                                                    class: "divider-item",
-                                                    div { class: "row",
-                                                        div { style: "min-width: 0; flex: 1;",
-                                                            div { style: "font-weight: 600; font-size: 14px;",
-                                                                "{label_code}"
-                                                            }
-                                                            div { class: "row-wrap", style: "margin-top: 6px;",
-                                                                span { class: "{phase_pill_cls}",
-                                                                    "{cls_phase.label()}"
-                                                                }
-                                                                if is_selected {
-                                                                    span { class: "pill pill-green", "Đã đăng ký" }
-                                                                } else if is_full {
-                                                                    span { class: "pill pill-red", "Đầy lớp" }
-                                                                } else {
-                                                                    span { class: "pill pill-blue",
-                                                                        "Còn {cls.remaining_slots()} chỗ"
+                                        if is_open {
+                                            div { class: "reg-class-list",
+                                                for ev in evals {
+                                                    {
+                                                        let cls = ev.cls;
+                                                        let cls_id = cls.id;
+                                                        let cls_clone = cls.clone();
+                                                        let is_selected = cls.is_selected;
+                                                        let is_full = cls.is_full;
+                                                        let is_pinned = ev.is_pinned;
+                                                        let has_conflict = ev.has_conflict;
+                                                        let label_code = if !cls.display_code.is_empty() {
+                                                            &cls.display_code
+                                                        } else {
+                                                            &cls.code
+                                                        };
+
+                                                        let phase_accent = match ev.phase {
+                                                            StudyPhase::Phase1 => "ph-1-accent",
+                                                            StudyPhase::Phase2 => "ph-2-accent",
+                                                            StudyPhase::FullSemester => "ph-all-accent",
+                                                        };
+                                                        let phase_tag_cls = match ev.phase {
+                                                            StudyPhase::Phase1 => "reg-phase-tag ph-1",
+                                                            StudyPhase::Phase2 => "reg-phase-tag ph-2",
+                                                            StudyPhase::FullSemester => "reg-phase-tag ph-all",
+                                                        };
+                                                        let mut cls_card_classes = vec!["reg-class-card", phase_accent];
+                                                        if is_selected {
+                                                            cls_card_classes.push("is-selected");
+                                                        } else if has_conflict {
+                                                            cls_card_classes.push("is-conflict");
+                                                        } else if is_pinned {
+                                                            cls_card_classes.push("is-pinned");
+                                                        }
+                                                        if is_full && !is_selected {
+                                                            cls_card_classes.push("is-full");
+                                                        }
+                                                        let cls_card_class_str = cls_card_classes.join(" ");
+
+                                                        rsx! {
+                                                            div {
+                                                                key: "{cls.id}",
+                                                                class: "{cls_card_class_str}",
+
+                                                                // Hàng 1: Mã lớp + nhãn giai đoạn | Tình trạng chỗ (1 badge gọn)
+                                                                div { class: "reg-class-top",
+                                                                    div { class: "reg-class-id-group",
+                                                                        span { class: "reg-class-code", "{label_code}" }
+                                                                        span { class: "{phase_tag_cls}", "{short_phase_label(ev.phase)}" }
+                                                                    }
+                                                                    if is_selected {
+                                                                        span { class: "pill pill-green", style: "font-size: 11px; padding: 3px 9px;", "Đã ĐK" }
+                                                                    } else if is_full {
+                                                                        span { class: "pill pill-red", style: "font-size: 11px; padding: 3px 9px;",
+                                                                            "Đầy ({cls.number_student}/{cls.max_student})"
+                                                                        }
+                                                                    } else {
+                                                                        span { class: "pill pill-blue", style: "font-size: 11px; padding: 3px 9px;",
+                                                                            "Còn {cls.remaining_slots()} ({cls.number_student}/{cls.max_student})"
+                                                                        }
                                                                     }
                                                                 }
-                                                                span { class: "pill pill-gray",
-                                                                    "{cls.number_student}/{cls.max_student} SV"
+
+                                                                // Hàng 2: Lịch học tách cột rõ Thứ/Tiết | Phòng • Tuần • Giảng viên
+                                                                div { class: "reg-slot-list",
+                                                                    if cls.timetables.is_empty() {
+                                                                        div { class: "muted", style: "font-size: 12px;", "Chưa có lịch chi tiết" }
+                                                                    } else {
+                                                                        for slot in &cls.timetables {
+                                                                            div { class: "reg-slot-row",
+                                                                                span { class: "reg-time-chip",
+                                                                                    "{short_day_label(slot.day_of_week)} • Tiết {slot.start_hour}–{slot.end_hour}"
+                                                                                }
+                                                                                div { class: "reg-slot-meta",
+                                                                                    div {
+                                                                                        "{slot.full_room()} • Tuần {slot.from_week}–{slot.to_week}"
+                                                                                    }
+                                                                                    if !slot.teacher_name.is_empty() {
+                                                                                        div { class: "reg-slot-teacher",
+                                                                                            "GV: {slot.teacher_name}"
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
                                                                 }
+
+                                                                // Hàng 3: Cảnh báo trùng lịch (chỉ hiện khi thực sự trùng)
                                                                 if has_conflict && !is_selected {
-                                                                    span { class: "pill pill-red",
-                                                                        IconAlert { size: 12 }
-                                                                        "Trùng lịch"
+                                                                    div { class: "conflict-box", style: "margin-top: 0; padding: 8px 10px; font-size: 12px;",
+                                                                        if ev.conflicts.is_empty() {
+                                                                            div { class: "row-start",
+                                                                                IconAlert { size: 13 }
+                                                                                span { "Trùng lịch với môn đã chọn." }
+                                                                            }
+                                                                        } else {
+                                                                            for cf in &ev.conflicts {
+                                                                                div { class: "row-start",
+                                                                                    IconAlert { size: 13 }
+                                                                                    span { "{cf.describe()}" }
+                                                                                }
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
-                                                            }
-                                                        }
 
-                                                        div { class: "row-wrap", style: "justify-content: flex-end;",
-                                                            if !is_selected {
-                                                                button {
-                                                                    class: if is_pinned { "chip active" } else { "chip" },
-                                                                    style: "padding: 7px 12px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 5px;",
-                                                                    onclick: move |_| state.toggle_pin_class(selected_period_id, cls_clone.clone()),
-                                                                    IconBookmark { size: 13, filled: is_pinned }
-                                                                    if is_pinned { "Đã ghim" } else { "Ghim" }
-                                                                }
-                                                            }
-
-                                                            if is_selected {
-                                                                button {
-                                                                    class: "btn-sm cancel",
-                                                                    disabled: loading,
-                                                                    onclick: move |_| {
-                                                                        spawn(async move {
-                                                                            state.toggle_register_class(cls_id, true).await;
-                                                                        });
-                                                                    },
-                                                                    "Hủy"
-                                                                }
-                                                            } else if !is_full {
-                                                                button {
-                                                                    class: "btn-sm register",
-                                                                    disabled: loading,
-                                                                    onclick: move |_| {
-                                                                        spawn(async move {
-                                                                            state.toggle_register_class(cls_id, false).await;
-                                                                        });
-                                                                    },
-                                                                    "ĐK ngay"
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-
-                                                    for slot in &cls.timetables {
-                                                        div { class: "muted", style: "margin-top: 6px; font-size: 12.5px;",
-                                                            "{day_of_week_label(slot.day_of_week)} • Tiết {slot.start_hour}–{slot.end_hour} (Tuần {slot.from_week}–{slot.to_week}) • {slot.full_room()}"
-                                                            if !slot.teacher_name.is_empty() {
-                                                                " • {slot.teacher_name}"
-                                                            }
-                                                        }
-                                                    }
-
-                                                    if has_conflict && !is_selected {
-                                                        div { class: "conflict-box",
-                                                            if conflicts.is_empty() {
-                                                                div { class: "row-start",
-                                                                    IconAlert { size: 14 }
-                                                                    span { "Hệ thống TLU báo trùng lịch với môn đã chọn." }
-                                                                }
-                                                            } else {
-                                                                for cf in &conflicts {
-                                                                    div { class: "row-start",
-                                                                        IconAlert { size: 14 }
-                                                                        span { "{cf.describe()}" }
+                                                                // Hàng 4: Nút thao tác gọn gàng tách biệt ở chân thẻ
+                                                                div { class: "reg-class-actions",
+                                                                    if is_selected {
+                                                                        button {
+                                                                            class: "reg-btn-action cancel",
+                                                                            disabled: loading,
+                                                                            onclick: move |_| {
+                                                                                spawn(async move {
+                                                                                    state.toggle_register_class(cls_id, true).await;
+                                                                                });
+                                                                            },
+                                                                            "Hủy đăng ký"
+                                                                        }
+                                                                    } else {
+                                                                        button {
+                                                                            class: if is_pinned { "reg-btn-pin active" } else { "reg-btn-pin" },
+                                                                            onclick: move |_| state.toggle_pin_class(selected_period_id, cls_clone.clone()),
+                                                                            IconBookmark { size: 13, filled: is_pinned }
+                                                                            if is_pinned { "Đã ghim" } else { "Ghim săn" }
+                                                                        }
+                                                                        if !is_full {
+                                                                            button {
+                                                                                class: "reg-btn-action register",
+                                                                                disabled: loading,
+                                                                                onclick: move |_| {
+                                                                                    spawn(async move {
+                                                                                        state.toggle_register_class(cls_id, false).await;
+                                                                                    });
+                                                                                },
+                                                                                "ĐK ngay"
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
                                                             }

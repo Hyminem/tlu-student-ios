@@ -455,6 +455,7 @@ mod tests {
             let (countdown, detail) = format_reminder_display(ca, now);
             assert!(countdown.starts_with("Còn "));
             assert!(!detail.contains("30 phút nữa"));
+            assert!(!detail.contains("Báo lúc"));
         }
 
         // Realtime countdown formatting checks

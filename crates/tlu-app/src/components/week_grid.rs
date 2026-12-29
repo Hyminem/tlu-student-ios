@@ -56,7 +56,7 @@ pub fn WeekGrid(
         div { class: "grid-scroll",
             div { class: "timetable-grid",
                 div { class: "grid-head", "T" }
-                for day in 2u8..=8u8 {
+                for day in 2u8..=7u8 {
                     div {
                         key: "head-{day}",
                         class: if highlight_day == Some(day) { "grid-head today" } else { "grid-head" },
@@ -66,7 +66,7 @@ pub fn WeekGrid(
 
                 for period in 1u8..=15u8 {
                     div { key: "p-{period}", class: "grid-period", "{period}" }
-                    for day in 2u8..=8u8 {
+                    for day in 2u8..=7u8 {
                         {
                             let starting: Vec<GridEntry> = entries
                                 .iter()
