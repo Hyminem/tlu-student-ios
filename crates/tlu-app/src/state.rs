@@ -3,10 +3,11 @@ use std::time::Duration;
 use chrono::{FixedOffset, TimeZone, Utc};
 use dioxus::prelude::*;
 use tlu_core::{
-    academic_week_for_date, backoff_delay_ms, build_upcoming_reminders, clear_saved_account,
-    client::flatten_semesters, is_retryable_error, load_saved_account, pick_main_exam_period,
-    pick_main_register_period, request_ios_notification_permission, save_saved_account, storage,
-    sync_ios_notifications, today_vn, CourseHour, EducationProgramProgress, EnrolledCourse,
+    academic_week_for_date, backoff_delay_ms, build_upcoming_reminders, clear_saved_accounts,
+    client::flatten_semesters, is_retryable_error, load_pinned_courses_for, load_saved_accounts,
+    pick_main_exam_period, pick_main_register_period, remove_saved_account,
+    request_ios_notification_permission, save_pinned_courses_for, storage, sync_ios_notifications,
+    today_vn, upsert_saved_account, CourseHour, EducationProgramProgress, EnrolledCourse,
     ExamPeriod, ExamRoom, PinnedCourse, RegistrationClass, RegistrationPeriodData,
     SavedAccountCredentials, SavedSession, ScheduledReminder, Semester, StudentMark, StudentUser,
     TluClient, TluError, TuitionSummary, DEFAULT_TLU_BASE_URL,
@@ -59,10 +60,11 @@ pub struct AppState {
 
     pub client: Signal<TluClient>,
     pub user: Signal<Option<StudentUser>>,
-    /// Kept in RAM for silent auto-reauth if TLU drops/resets token mid-rush (seeded from Keychain if opted in).
+    /// Kept in RAM for silent auto-reauth if TLU drops/resets token mid-rush.
     pub session_credentials: Signal<Option<(String, String)>>,
-    /// Saved student account (student name + code + password + portal URL) encrypted in Apple Keychain.
-    pub saved_account: Signal<Option<SavedAccountCredentials>>,
+    /// Multi-account saved list stored locally for 1-tap switching & auto token renewal.
+    pub saved_accounts: Signal<Vec<SavedAccountCredentials>>,
+    pub show_accounts_panel: Signal<bool>,
 
     pub semesters: Signal<Vec<Semester>>,
     pub selected_semester_id: Signal<i64>,
@@ -122,10 +124,14 @@ impl AppState {
             is_auth = true;
         }
 
-        let initial_saved_account = load_saved_account();
-        let initial_creds = initial_saved_account
-            .as_ref()
-            .map(|a| (a.student_code.clone(), a.password.clone()));
+        let initial_saved_accounts = load_saved_accounts();
+        let active_code = initial_user.as_ref().map(|u| u.student_code.as_str());
+        let initial_creds = active_code.and_then(|code| {
+            initial_saved_accounts
+                .iter()
+                .find(|a| a.student_code.eq_ignore_ascii_case(code))
+                .map(|a| (a.student_code.clone(), a.password.clone()))
+        });
 
         let mut initial_reg = None;
         let mut initial_cache_label = None;
@@ -136,7 +142,7 @@ impl AppState {
             initial_reg = Some(cached.data);
         }
 
-        let initial_pinned = storage::load_pinned_courses().unwrap_or_default();
+        let initial_pinned = load_pinned_courses_for(active_code);
         if let Some(first_pin) = initial_pinned.first() {
             if first_pin.period_id != 0 {
                 initial_reg_period_id = first_pin.period_id;
@@ -157,7 +163,8 @@ impl AppState {
             client: use_signal(|| initial_client),
             user: use_signal(|| initial_user),
             session_credentials: use_signal(|| initial_creds),
-            saved_account: use_signal(|| initial_saved_account),
+            saved_accounts: use_signal(|| initial_saved_accounts),
+            show_accounts_panel: use_signal(|| false),
             semesters: use_signal(Vec::new),
             selected_semester_id: use_signal(|| 0),
             selected_week: use_signal(|| 1),
@@ -247,22 +254,24 @@ impl AppState {
         }
     }
 
-    /// Pin or unpin a class for course registration, persisted immediately to iPhone storage
-    /// so classes pinned the day before survive restarts and portal outages.
+    /// Pin or unpin a class for course registration, persisted per student account
+    /// so switching accounts keeps each student's own pinned courses separate.
     pub fn toggle_pin_class(mut self, period_id: i64, class: RegistrationClass) {
+        let code = self.user.read().as_ref().map(|u| u.student_code.clone());
         let mut list = self.pinned_courses.write();
         if let Some(pos) = list.iter().position(|p| p.class.id == class.id) {
             list.remove(pos);
         } else {
             list.push(PinnedCourse { period_id, class });
         }
-        let _ = storage::save_pinned_courses(&list);
+        let _ = save_pinned_courses_for(code.as_deref(), &list);
     }
 
     pub fn unpin_class_by_id(mut self, class_id: i64) {
+        let code = self.user.read().as_ref().map(|u| u.student_code.clone());
         let mut list = self.pinned_courses.write();
         list.retain(|p| p.class.id != class_id);
-        let _ = storage::save_pinned_courses(&list);
+        let _ = save_pinned_courses_for(code.as_deref(), &list);
     }
 
     /// Recompute and sync native iOS local notifications (3 days before exam, 30 min before class).
@@ -310,20 +319,27 @@ impl AppState {
         }
     }
 
-    pub fn forget_saved_account(mut self) {
-        clear_saved_account();
-        self.saved_account.set(None);
-        self.session_credentials.set(None);
+    /// Remove a single saved account from the local multi-account list without deleting other saved accounts.
+    pub fn remove_saved_account_entry(mut self, student_code: String, base_url: String) {
+        if let Ok(updated) = remove_saved_account(&student_code, &base_url) {
+            self.saved_accounts.set(updated);
+        }
+        let cur_creds = self.session_credentials.read().clone();
+        if let Some((cur_code, _)) = cur_creds {
+            if cur_code.eq_ignore_ascii_case(&student_code) {
+                self.session_credentials.set(None);
+            }
+        }
         tlu_core::log_info(
             tlu_core::LogCategory::Auth,
-            "Đã xóa tài khoản đã lưu trên máy",
+            format!("Đã xóa tài khoản {student_code} khỏi danh sách lưu"),
             "",
         );
     }
 
     pub fn delete_all_data_and_logout(mut self) {
-        clear_saved_account();
-        self.saved_account.set(None);
+        clear_saved_accounts();
+        self.saved_accounts.set(Vec::new());
         tlu_core::clear_logs();
         let _ = storage::clear_all_local_data();
         sync_ios_notifications(&[]);
@@ -332,17 +348,13 @@ impl AppState {
         self.reg_from_offline_cache.set(false);
         self.scheduled_reminders.set(Vec::new());
         self.show_notifications_panel.set(false);
+        self.show_accounts_panel.set(false);
         self.show_legal_sheet.set(false);
         self.logout();
     }
 
-    pub fn logout(mut self) {
-        let _ = storage::clear_session();
+    fn clear_active_user_memory(&mut self) {
         self.hunt_running.set(false);
-        self.is_authenticated.set(false);
-        self.user.set(None);
-        self.session_credentials.set(None);
-        self.client.set(TluClient::default());
         self.semesters.set(Vec::new());
         self.courses.set(Vec::new());
         self.exam_periods.set(Vec::new());
@@ -357,9 +369,37 @@ impl AppState {
         self.tuition_loaded.set(false);
         self.grades_loaded.set(false);
         self.reg_loaded.set(false);
+    }
+
+    /// Log out of the current session while keeping ALL saved accounts intact for 1-tap switching.
+    pub fn logout(mut self) {
+        let _ = storage::clear_session();
+        self.clear_active_user_memory();
+        self.is_authenticated.set(false);
+        self.user.set(None);
+        self.session_credentials.set(None);
+        self.client.set(TluClient::default());
         self.show_notifications_panel.set(false);
+        self.show_accounts_panel.set(false);
         self.error_banner.set(None);
         self.toast_message.set(None);
+    }
+
+    /// 1-tap switch directly into another saved account from either LoginView or the Header switcher.
+    pub async fn switch_to_saved_account(
+        mut self,
+        acc: SavedAccountCredentials,
+        direct_to_registration: bool,
+    ) {
+        self.show_accounts_panel.set(false);
+        self.clear_active_user_memory();
+        self.login_and_load(
+            acc.base_url,
+            acc.student_code,
+            acc.password,
+            direct_to_registration,
+        )
+        .await;
     }
 
     pub async fn login_and_load(
@@ -404,12 +444,13 @@ impl AppState {
                             }
                         }
 
-                        // Preserve previously known class_name if current response didn't carry it
+                        // Preserve previously known class_name from saved accounts if missing
                         if profile.class_name.is_empty() {
-                            if let Some(prev) = load_saved_account() {
-                                if prev.student_code.eq_ignore_ascii_case(username.trim())
-                                    && !prev.class_name.is_empty()
-                                {
+                            if let Some(prev) = load_saved_accounts()
+                                .into_iter()
+                                .find(|a| a.student_code.eq_ignore_ascii_case(username.trim()))
+                            {
+                                if !prev.class_name.is_empty() {
                                     profile.class_name = prev.class_name;
                                 }
                             }
@@ -422,34 +463,52 @@ impl AppState {
                             token,
                             user: profile.clone(),
                         });
+                        let active_code = if !profile.student_code.is_empty() {
+                            profile.student_code.clone()
+                        } else {
+                            username.trim().to_string()
+                        };
                         self.session_credentials
-                            .set(Some((username.trim().to_string(), password.clone())));
+                            .set(Some((active_code.clone(), password.clone())));
 
-                        // Always save local credentials + student name + class for auto token renewal on 401
+                        // Upsert into multi-account saved list WITHOUT overwriting other saved accounts
                         let creds = SavedAccountCredentials {
-                            student_code: if !profile.student_code.is_empty() {
-                                profile.student_code.clone()
-                            } else {
-                                username.trim().to_string()
-                            },
+                            person_id: profile.person_id,
+                            student_code: active_code.clone(),
                             student_name: profile.full_name.clone(),
                             class_name: profile.class_name.clone(),
                             password: password.clone(),
                             base_url: resolved_url,
                         };
-                        if save_saved_account(&creds).is_ok() {
+                        if let Ok(updated_list) = upsert_saved_account(creds.clone()) {
                             tlu_core::log_info(
                                 tlu_core::LogCategory::Auth,
                                 format!(
-                                    "Đã lưu tài khoản cục bộ ({} • {} • {})",
+                                    "Đã lưu tài khoản ({} • {} • {}) — tổng {} tài khoản",
                                     creds.student_name,
-                                    if creds.class_name.is_empty() { "-" } else { &creds.class_name },
-                                    creds.student_code
+                                    if creds.class_name.is_empty() {
+                                        "-"
+                                    } else {
+                                        &creds.class_name
+                                    },
+                                    creds.student_code,
+                                    updated_list.len()
                                 ),
                                 "",
                             );
-                            self.saved_account.set(Some(creds));
+                            self.saved_accounts.set(updated_list);
                         }
+
+                        // Load this specific student's own pinned courses & clear stale previous-user data
+                        self.clear_active_user_memory();
+                        let student_pinned = load_pinned_courses_for(Some(&active_code));
+                        if let Some(first_pin) = student_pinned.first() {
+                            if first_pin.period_id != 0 {
+                                self.selected_reg_period_id.set(first_pin.period_id);
+                            }
+                        }
+                        let has_pinned = !student_pinned.is_empty();
+                        self.pinned_courses.set(student_pinned);
 
                         self.client.set(cli);
                         self.user.set(Some(profile));
@@ -467,16 +526,13 @@ impl AppState {
                                 "Đã đăng nhập chế độ săn môn — chỉ gửi API đăng ký khi bạn bấm Săn môn."
                                     .to_string(),
                             ));
+                        } else if has_pinned {
+                            self.rush_mode.set(true);
+                            self.active_tab.set(AppTab::Registration);
                         } else {
-                            let has_pinned = !self.pinned_courses.read().is_empty();
-                            if has_pinned {
-                                self.rush_mode.set(true);
-                                self.active_tab.set(AppTab::Registration);
-                            } else {
-                                self.rush_mode.set(false);
-                                self.active_tab.set(AppTab::Schedule);
-                                self.ensure_tab_loaded(AppTab::Schedule).await;
-                            }
+                            self.rush_mode.set(false);
+                            self.active_tab.set(AppTab::Schedule);
+                            self.ensure_tab_loaded(AppTab::Schedule).await;
                         }
                     }
                     Err(e) => {
@@ -491,12 +547,24 @@ impl AppState {
         self.loading.set(false);
     }
 
-    /// Silently renew OAuth token if TLU resets/drops sessions when registration opens.
+    /// Silently renew OAuth token for the CURRENTLY active student account if TLU resets sessions (401).
     /// Distinguishes transient congestion errors (502/504/timeout -> keep hunting & retry!)
     /// from permanent auth failures (wrong password or no saved credentials).
     pub async fn try_silent_reauth(mut self) -> ReauthOutcome {
+        let active_code = self.user.read().as_ref().map(|u| u.student_code.clone());
         let creds = self.session_credentials.read().clone().or_else(|| {
-            load_saved_account().map(|a| (a.student_code, a.password))
+            let accounts = load_saved_accounts();
+            if let Some(ref code) = active_code {
+                accounts
+                    .into_iter()
+                    .find(|a| a.student_code.eq_ignore_ascii_case(code))
+                    .map(|a| (a.student_code, a.password))
+            } else {
+                accounts
+                    .into_iter()
+                    .next()
+                    .map(|a| (a.student_code, a.password))
+            }
         });
 
         let Some((u, p)) = creds else {
@@ -658,16 +726,32 @@ impl AppState {
                 if let Ok(prog) = cli.get_education_program(&loaded_grades).await {
                     let cls_code = prog.program_info.class_code.clone();
                     if !cls_code.is_empty() {
-                        if let Some(ref mut u) = *self.user.write() {
-                            if u.class_name.is_empty() {
-                                u.class_name = cls_code.clone();
-                                let _ = storage::save_last_profile(u);
+                        let active_code = {
+                            let mut u_guard = self.user.write();
+                            if let Some(ref mut u) = *u_guard {
+                                if u.class_name.is_empty() {
+                                    u.class_name = cls_code.clone();
+                                    let _ = storage::save_last_profile(u);
+                                }
+                                Some(u.student_code.clone())
+                            } else {
+                                None
                             }
-                        }
-                        if let Some(ref mut acc) = *self.saved_account.write() {
-                            if acc.class_name.is_empty() {
-                                acc.class_name = cls_code;
-                                let _ = save_saved_account(acc);
+                        };
+                        if let Some(code) = active_code {
+                            let maybe_acc = self
+                                .saved_accounts
+                                .read()
+                                .iter()
+                                .find(|a| a.student_code.eq_ignore_ascii_case(&code))
+                                .cloned();
+                            if let Some(mut acc) = maybe_acc {
+                                if acc.class_name.is_empty() {
+                                    acc.class_name = cls_code;
+                                    if let Ok(updated) = upsert_saved_account(acc) {
+                                        self.saved_accounts.set(updated);
+                                    }
+                                }
                             }
                         }
                     }

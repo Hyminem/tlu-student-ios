@@ -7,34 +7,17 @@ use crate::state::AppState;
 #[component]
 pub fn LoginView() -> Element {
     let mut state = use_context::<AppState>();
-    let initial_saved = state.saved_account.read().clone();
 
-    let mut username = use_signal(|| {
-        initial_saved
-            .as_ref()
-            .map(|a| a.student_code.clone())
-            .unwrap_or_default()
-    });
-    let mut password = use_signal(|| {
-        initial_saved
-            .as_ref()
-            .map(|a| a.password.clone())
-            .unwrap_or_default()
-    });
-    let mut base_url = use_signal(|| {
-        initial_saved
-            .as_ref()
-            .map(|a| a.base_url.clone())
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| DEFAULT_TLU_BASE_URL.to_string())
-    });
+    let mut username = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut base_url = use_signal(|| DEFAULT_TLU_BASE_URL.to_string());
     let mut show_advanced = use_signal(|| false);
     let mut direct_to_reg = use_signal(|| !state.pinned_courses.read().is_empty());
 
     let loading = *state.loading.read();
     let dark = *state.dark_mode.read();
     let err = state.error_banner.read().clone();
-    let saved_acc = state.saved_account.read().clone();
+    let saved_list = state.saved_accounts.read().clone();
     let rush_login = *direct_to_reg.read();
 
     let can_submit = !username.read().trim().is_empty() && !password.read().is_empty() && !loading;
@@ -60,43 +43,84 @@ pub fn LoginView() -> Element {
                 }
             }
 
-            div { class: "card", style: "display: flex; flex-direction: column; gap: 14px; padding: 20px;",
-                if let Some(msg) = err {
-                    div { class: "banner banner-error", "{msg}" }
-                }
+            if !saved_list.is_empty() {
+                div { class: "card", style: "display: flex; flex-direction: column; gap: 10px; padding: 16px;",
+                    div { class: "row",
+                        span { style: "font-weight: 600; font-size: 14px;",
+                            "Tài khoản đã lưu ({saved_list.len()})"
+                        }
+                        span { class: "muted", style: "font-size: 11.5px;",
+                            "Chạm để đăng nhập nhanh"
+                        }
+                    }
 
-                if let Some(acc) = saved_acc {
-                    div {
-                        style: "background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px;",
-                        div { class: "row", style: "gap: 8px;",
-                            div { style: "min-width: 0; flex: 1;",
-                                div { style: "font-weight: 600; font-size: 13.5px;",
-                                    if !acc.student_name.is_empty() {
-                                        "{acc.student_name}"
-                                    } else {
-                                        "{acc.student_code}"
+                    for acc in &saved_list {
+                        {
+                            let acc_click = acc.clone();
+                            let del_code = acc.student_code.clone();
+                            let del_url = acc.base_url.clone();
+                            let host_short = acc
+                                .base_url
+                                .replace("https://", "")
+                                .replace("http://", "");
+                            let is_alt_host = !host_short.is_empty() && host_short != "sinhvien1.tlu.edu.vn";
+                            rsx! {
+                                div {
+                                    key: "{acc.student_code}-{acc.base_url}",
+                                    style: "display: flex; align-items: center; gap: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px;",
+                                    button {
+                                        disabled: loading,
+                                        style: "flex: 1; min-width: 0; border: none; background: transparent; color: inherit; text-align: left; padding: 0; cursor: pointer;",
+                                        onclick: move |_| {
+                                            let target = acc_click.clone();
+                                            let direct = *direct_to_reg.read();
+                                            spawn(async move {
+                                                state.switch_to_saved_account(target, direct).await;
+                                            });
+                                        },
+                                        div { style: "font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
+                                            if !acc.student_name.is_empty() {
+                                                "{acc.student_name}"
+                                            } else {
+                                                "{acc.student_code}"
+                                            }
+                                        }
+                                        div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
+                                            if !acc.class_name.is_empty() {
+                                                "{acc.class_name} • {acc.student_code}"
+                                            } else {
+                                                "MSV: {acc.student_code}"
+                                            }
+                                            if is_alt_host {
+                                                " • {host_short}"
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "chip",
+                                        style: "padding: 4px 8px; font-size: 11.5px; color: var(--red);",
+                                        title: "Xóa tài khoản này khỏi danh sách",
+                                        onclick: move |_| {
+                                            state.remove_saved_account_entry(del_code.clone(), del_url.clone());
+                                        },
+                                        "✕"
                                     }
                                 }
-                                div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
-                                    if !acc.class_name.is_empty() {
-                                        "{acc.class_name} • {acc.student_code}"
-                                    } else {
-                                        "MSV: {acc.student_code}"
-                                    }
-                                }
-                            }
-                            button {
-                                class: "chip",
-                                style: "padding: 4px 9px; font-size: 11.5px;",
-                                onclick: move |_| {
-                                    state.forget_saved_account();
-                                    username.set(String::new());
-                                    password.set(String::new());
-                                },
-                                "Xóa"
                             }
                         }
                     }
+                }
+            }
+
+            div { class: "card", style: "display: flex; flex-direction: column; gap: 14px; padding: 20px;",
+                if !saved_list.is_empty() {
+                    div { style: "font-weight: 600; font-size: 14px;",
+                        "Thêm / Đăng nhập tài khoản khác"
+                    }
+                }
+
+                if let Some(msg) = err {
+                    div { class: "banner banner-error", "{msg}" }
                 }
 
                 div {

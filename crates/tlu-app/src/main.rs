@@ -94,6 +94,8 @@ fn AuthenticatedShell() -> Element {
     let dark = *state.dark_mode.read();
     let notif_enabled = *state.notifications_enabled.read();
     let show_notif = *state.show_notifications_panel.read();
+    let show_accounts = *state.show_accounts_panel.read();
+    let saved_accounts = state.saved_accounts.read().clone();
     let reminders = state.scheduled_reminders.read().clone();
     let err = state.error_banner.read().clone();
     let toast = state.toast_message.read().clone();
@@ -106,6 +108,11 @@ fn AuthenticatedShell() -> Element {
         AppTab::Tuition => "Học phí",
         AppTab::Grades => "Học tập",
     };
+
+    let active_student_code = user
+        .as_ref()
+        .map(|u| u.student_code.clone())
+        .unwrap_or_default();
 
     let subtitle = user
         .as_ref()
@@ -130,11 +137,26 @@ fn AuthenticatedShell() -> Element {
     rsx! {
         div { class: "app-shell",
             header { class: "gm-header",
-                div { class: "gm-brand-left",
+                button {
+                    class: "gm-brand-left",
+                    style: "border: none; background: transparent; color: inherit; padding: 0; text-align: left; cursor: pointer;",
+                    title: "Chuyển đổi tài khoản",
+                    onclick: move |_| {
+                        let next = !show_accounts;
+                        if next {
+                            state.show_notifications_panel.set(false);
+                        }
+                        state.show_accounts_panel.set(next);
+                    },
                     GeminiSparkle { size: 24 }
                     div { class: "gm-title-wrap",
                         h1 { class: "gm-header-title", "{title}" }
-                        div { class: "gm-header-sub", "{subtitle}" }
+                        div { class: "gm-header-sub",
+                            "{subtitle}"
+                            if !saved_accounts.is_empty() {
+                                " ▾"
+                            }
+                        }
                     }
                 }
                 div { class: "header-actions",
@@ -149,6 +171,7 @@ fn AuthenticatedShell() -> Element {
                         onclick: move |_| {
                             let opening = !show_notif;
                             if opening {
+                                state.show_accounts_panel.set(false);
                                 state.sync_notifications();
                                 now_utc.set(Utc::now());
                             }
@@ -190,7 +213,7 @@ fn AuthenticatedShell() -> Element {
                     }
                     button {
                         class: "circle-btn",
-                        title: "Đăng xuất",
+                        title: "Đăng xuất / Đổi tài khoản",
                         onclick: move |_| state.logout(),
                         IconLogout { size: 17 }
                     }
@@ -198,6 +221,94 @@ fn AuthenticatedShell() -> Element {
             }
 
             main { class: "app-content",
+                // Quick 1-tap multi-account switcher panel
+                if show_accounts {
+                    div { class: "card", style: "background: var(--surface-2);",
+                        div { class: "row",
+                            div {
+                                div { style: "font-weight: 600; font-size: 15px;",
+                                    "Chuyển nhanh tài khoản"
+                                }
+                                div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
+                                    "Các tài khoản đã lưu đều giữ nguyên khi chuyển đổi"
+                                }
+                            }
+                            button {
+                                class: "chip",
+                                style: "padding: 5px 10px; font-size: 12px;",
+                                onclick: move |_| state.show_accounts_panel.set(false),
+                                "Đóng"
+                            }
+                        }
+
+                        div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 8px;",
+                            for acc in &saved_accounts {
+                                {
+                                    let is_current = acc.student_code.eq_ignore_ascii_case(&active_student_code);
+                                    let acc_target = acc.clone();
+                                    let del_code = acc.student_code.clone();
+                                    let del_url = acc.base_url.clone();
+                                    rsx! {
+                                        div {
+                                            key: "sw-{acc.student_code}-{acc.base_url}",
+                                            style: "display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 9px 11px;",
+                                            button {
+                                                disabled: loading || is_current,
+                                                style: "flex: 1; min-width: 0; border: none; background: transparent; color: inherit; text-align: left; padding: 0; cursor: pointer;",
+                                                onclick: move |_| {
+                                                    let target = acc_target.clone();
+                                                    let rush = *state.rush_mode.read();
+                                                    spawn(async move {
+                                                        state.switch_to_saved_account(target, rush).await;
+                                                    });
+                                                },
+                                                div { class: "row-start", style: "gap: 6px;",
+                                                    span { style: "font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;",
+                                                        if !acc.student_name.is_empty() {
+                                                            "{acc.student_name}"
+                                                        } else {
+                                                            "{acc.student_code}"
+                                                        }
+                                                    }
+                                                    if is_current {
+                                                        span { class: "pill pill-green", style: "padding: 1px 6px; font-size: 10px;",
+                                                            "Đang dùng"
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "muted", style: "font-size: 11.5px; margin-top: 2px;",
+                                                    if !acc.class_name.is_empty() {
+                                                        "{acc.class_name} • {acc.student_code}"
+                                                    } else {
+                                                        "MSV: {acc.student_code}"
+                                                    }
+                                                }
+                                            }
+                                            if !is_current {
+                                                button {
+                                                    class: "chip",
+                                                    style: "padding: 4px 8px; font-size: 11px; color: var(--red);",
+                                                    onclick: move |_| {
+                                                        state.remove_saved_account_entry(del_code.clone(), del_url.clone());
+                                                    },
+                                                    "✕"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            button {
+                                class: "chip",
+                                style: "width: 100%; justify-content: center; padding: 8px 12px; font-size: 12.5px;",
+                                onclick: move |_| state.logout(),
+                                "+ Thêm / Đăng nhập tài khoản khác"
+                            }
+                        }
+                    }
+                }
+
                 // Collapsible Native iOS Local Notifications Panel (today + tomorrow classes + upcoming exams)
                 if show_notif {
                     div { class: "card", style: "background: var(--surface-2);",

@@ -75,7 +75,7 @@ pub fn LegalSheet() -> Element {
                 }
 
                 div { class: "muted", style: "font-size: 12.5px; margin-top: 4px;",
-                    "TLU Student • Phiên bản 1.0.3"
+                    "TLU Student • Phiên bản 1.0.4"
                 }
 
                 div { class: "divider-item", style: "margin-top: 12px;",

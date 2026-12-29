@@ -48,8 +48,8 @@ pub use schedule::{
     weekday_to_tlu_day, ScheduleSession, StudyPhase,
 };
 pub use storage::{
-    clear_saved_account, load_saved_account, save_saved_account, PinnedCourse,
-    SavedAccountCredentials,
+    clear_saved_accounts, load_pinned_courses_for, load_saved_accounts, remove_saved_account,
+    save_pinned_courses_for, upsert_saved_account, PinnedCourse, SavedAccountCredentials,
 };
 
 /// Format VND amounts with dot separators (e.g., `5.400.000 đ`).
@@ -549,6 +549,42 @@ mod tests {
         let text = export_logs_text(&entries);
         assert!(text.contains("ĐK MÔN"));
         assert!(text.contains("HTTP 502 Bad Gateway"));
+    }
+
+    #[test]
+    fn saves_multiple_accounts_without_overwriting_and_removes_individually() {
+        clear_saved_accounts();
+        let a = SavedAccountCredentials {
+            person_id: 1001,
+            student_code: "2251060001".to_string(),
+            student_name: "Nguyễn Văn A".to_string(),
+            class_name: "64CNTT1".to_string(),
+            password: "pw_a".to_string(),
+            base_url: "https://sinhvien1.tlu.edu.vn".to_string(),
+        };
+        let b = SavedAccountCredentials {
+            person_id: 1002,
+            student_code: "2251060002".to_string(),
+            student_name: "Trần Thị B".to_string(),
+            class_name: "64KTPM2".to_string(),
+            password: "pw_b".to_string(),
+            base_url: "https://sinhvien1.tlu.edu.vn".to_string(),
+        };
+
+        let after_a = upsert_saved_account(a.clone()).unwrap();
+        assert_eq!(after_a.len(), 1);
+        let after_b = upsert_saved_account(b.clone()).unwrap();
+        assert_eq!(after_b.len(), 2);
+        assert_eq!(after_b[0].student_code, "2251060002");
+        assert_eq!(after_b[1].student_code, "2251060001");
+        assert_eq!(after_b[1].class_name, "64CNTT1");
+
+        // Removing B keeps A intact
+        let after_rm = remove_saved_account("2251060002", "https://sinhvien1.tlu.edu.vn").unwrap();
+        assert_eq!(after_rm.len(), 1);
+        assert_eq!(after_rm[0].student_name, "Nguyễn Văn A");
+
+        clear_saved_accounts();
     }
 }
 
