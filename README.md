@@ -42,33 +42,6 @@ tlu-ios/
 - `POST /education/api/cs_reg_mongo/add-register/{personId}/{periodId}`
 - `DELETE /education/api/cs_reg_mongo/remove-register/{personId}/{periodId}`
 
-## Cách chạy & cài lên iPhone
-
-### Cách 1: Trên máy Mac (có Xcode)
-
-1. Cài đặt Rust iOS targets và Dioxus CLI:
-   ```bash
-   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-   cargo install dioxus-cli --version 0.7.10
-   ```
-2. Chạy trên iOS Simulator:
-   ```bash
-   cd crates/tlu-app
-   dx serve --platform ios
-   ```
-3. Build cài lên iPhone thật (hoặc tạo `.app` để ký qua Xcode):
-   ```bash
-   cd crates/tlu-app
-   dx bundle --platform ios --device true --release
-   ```
-
-### Cách 2: Không có máy Mac (Build `.ipa` tự động bằng GitHub Actions)
-
-1. Push thư mục này lên repository GitHub của bạn (chế độ **Private** cho cá nhân).
-2. Vào tab **Actions** → chạy workflow **Build iOS App (.ipa)**.
-3. Tải artifact `TLUStudent-iOS-unsigned-ipa` (`TLUStudent-unsigned.ipa`).
-4. Cài lên iPhone bằng **SideStore**, **AltStore**, hoặc **Sideloadly** bằng Apple ID cá nhân.
-
 ## Chạy kiểm thử cục bộ
 
 ```bash
