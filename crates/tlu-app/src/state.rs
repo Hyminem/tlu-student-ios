@@ -641,12 +641,9 @@ impl AppState {
                             any_error_to_retry = true;
                             only_full_errors = false;
                             consecutive_errors = (consecutive_errors + 1).min(3);
-                            let next_host = self.client.write().rotate_next_mirror();
                             self.push_hunt_log(format!(
-                                "Lỗi {} ({}) → chuyển {} & thử lại",
-                                cls.code,
-                                e,
-                                next_host.replace("https://", "")
+                                "Lỗi {} ({}) → chờ gửi lại",
+                                cls.code, e
                             ));
                         } else if is_not_open {
                             any_error_to_retry = true;

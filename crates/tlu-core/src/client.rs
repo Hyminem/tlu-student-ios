@@ -1085,11 +1085,34 @@ pub fn parse_tuition(json_str: &str) -> TluResult<TuitionSummary> {
                                     .map(|f| as_str_ci(f, &["name"]))
                                     .filter(|s| !s.is_empty())
                                     .unwrap_or_else(|| "Học phí".to_string());
+                                let raw_note = as_str_ci(d, &["note"]);
+                                let note = if !raw_note.is_empty() {
+                                    raw_note
+                                } else {
+                                    get_ci(d, &["courseSubject"])
+                                        .map(|cs| {
+                                            let dn = as_str_ci(cs, &["displayName"]);
+                                            if !dn.is_empty() {
+                                                dn
+                                            } else {
+                                                get_ci(cs, &["subject"])
+                                                    .map(|s| as_str_ci(s, &["subjectName"]))
+                                                    .unwrap_or_default()
+                                            }
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                        .or_else(|| {
+                                            get_ci(d, &["subject"])
+                                                .map(|s| as_str_ci(s, &["subjectName"]))
+                                                .filter(|s| !s.is_empty())
+                                        })
+                                        .unwrap_or_default()
+                                };
                                 TuitionDetail {
                                     fee_name,
                                     amount: as_f64_ci(d, &["amount"]).unwrap_or(0.0),
                                     total_amount: as_f64_ci(d, &["totalAmount"]).unwrap_or(0.0),
-                                    note: as_str_ci(d, &["note"]),
+                                    note,
                                 }
                             })
                             .collect()

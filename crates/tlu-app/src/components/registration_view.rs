@@ -152,7 +152,7 @@ pub fn RegistrationView() -> Element {
                         if pinned_list.is_empty() {
                             "Ghim sẵn các lớp mở từ hôm trước để săn môn ngay khi mở cổng."
                         } else {
-                            "Đã ghim {pinned_list.len()} lớp ({pinned_credits} TC) • tự chọn server nhanh & chống nghẽn"
+                            "Đã ghim {pinned_list.len()} lớp ({pinned_credits} TC) • gửi tuần tự chống nghẽn cổng trường"
                         }
                     }
                 }

@@ -77,14 +77,32 @@ pub fn LoginView() -> Element {
                             let cur = *show_advanced.read();
                             show_advanced.set(!cur);
                         },
-                        if *show_advanced.read() { "Ẩn máy chủ dự phòng" } else { "Máy chủ dự phòng (tuỳ chọn)" }
+                        if *show_advanced.read() { "Ẩn chọn cổng đăng nhập" } else { "Đổi cổng đăng nhập (tuỳ chọn)" }
                     }
                     if *show_advanced.read() {
-                        input {
-                            class: "input",
-                            style: "margin-top: 8px;",
-                            value: "{base_url}",
-                            oninput: move |e| base_url.set(e.value()),
+                        div { style: "display: flex; flex-direction: column; gap: 8px; margin-top: 8px;",
+                            div { class: "row-wrap",
+                                button {
+                                    class: if base_url.read().contains("sinhvien1") { "chip active" } else { "chip" },
+                                    style: "padding: 5px 10px; font-size: 12px;",
+                                    onclick: move |_| base_url.set("https://sinhvien1.tlu.edu.vn".to_string()),
+                                    "sinhvien1.tlu.edu.vn"
+                                }
+                                button {
+                                    class: if base_url.read().contains("//sv.tlu") { "chip active" } else { "chip" },
+                                    style: "padding: 5px 10px; font-size: 12px;",
+                                    onclick: move |_| base_url.set("https://sv.tlu.edu.vn".to_string()),
+                                    "sv.tlu.edu.vn"
+                                }
+                            }
+                            input {
+                                class: "input",
+                                value: "{base_url}",
+                                oninput: move |e| base_url.set(e.value()),
+                            }
+                            div { class: "muted", style: "font-size: 11.5px; line-height: 1.4;",
+                                "Lưu ý: sv.tlu.edu.vn có thể dùng mật khẩu khác với sinhvien1.tlu.edu.vn."
+                            }
                         }
                     }
                 }

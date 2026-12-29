@@ -105,26 +105,20 @@ pub fn pick_main_register_period(periods: &[RegisterPeriod]) -> Option<&Register
     periods.first()
 }
 
-/// Known TLU student portal mirror hosts used for automatic failover during congestion.
-pub const TLU_MIRROR_HOSTS: &[&str] = &[
-    "https://sinhvien1.tlu.edu.vn",
-    "https://sinhvien.tlu.edu.vn",
-    "https://svbackup.tlu.edu.vn",
-];
+/// Known verified TLU student portal default host.
+/// Note: `sinhvien.tlu.edu.vn` is defunct, and `sv.tlu.edu.vn` uses separate credentials so it
+/// must never be silently rotated into during automatic failover.
+pub const TLU_MIRROR_HOSTS: &[&str] = &["https://sinhvien1.tlu.edu.vn"];
 
-/// Build an ordered list of candidate hosts starting with the user's preferred host.
+/// Build the candidate host list for the active session (strictly the user's chosen portal host
+/// so credentials/tokens are never sent to a different-password portal).
 pub fn failover_host_list(primary: &str) -> Vec<String> {
     let primary_clean = primary.trim().trim_end_matches('/').to_string();
-    let mut hosts = Vec::with_capacity(TLU_MIRROR_HOSTS.len() + 1);
     if !primary_clean.is_empty() {
-        hosts.push(primary_clean.clone());
+        vec![primary_clean]
+    } else {
+        vec![TLU_MIRROR_HOSTS[0].to_string()]
     }
-    for &mirror in TLU_MIRROR_HOSTS {
-        if !hosts.iter().any(|h| h.eq_ignore_ascii_case(mirror)) {
-            hosts.push(mirror.to_string());
-        }
-    }
-    hosts
 }
 
 /// Classify whether a TLU error is transient/congestion-related and safe to retry automatically.

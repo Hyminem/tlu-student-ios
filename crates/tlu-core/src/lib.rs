@@ -24,8 +24,9 @@ pub use gpa::{
 };
 pub use models::*;
 pub use notifications::{
-    build_upcoming_reminders, request_ios_notification_permission, sync_ios_notifications,
-    ReminderKind, ScheduledReminder, MAX_IOS_NOTIFICATIONS,
+    build_upcoming_reminders, format_countdown_vn, format_reminder_display,
+    request_ios_notification_permission, sync_ios_notifications, ReminderKind, ScheduledReminder,
+    MAX_IOS_NOTIFICATIONS,
 };
 pub use program::{
     build_blocks_from_flat_subjects, is_excluded_gpa_block_name, is_excluded_gpa_subject,
@@ -61,6 +62,76 @@ pub fn format_vnd(amount: f64) -> String {
     } else {
         format!("{formatted} đ")
     }
+}
+
+/// Produce a clean, concise course/fee label for a tuition line item.
+/// Removes redundant generic `"Học phí"` headings and verbose prefixes like `"Học phí môn ..."`.
+pub fn format_tuition_detail_label(fee_name: &str, note: &str) -> String {
+    let fee_trim = fee_name.trim();
+    let note_trim = note.trim();
+
+    let fee_lower = fee_trim.to_lowercase();
+    let fee_is_generic = fee_trim.is_empty()
+        || matches!(
+            fee_lower.as_str(),
+            "học phí"
+                | "hoc phi"
+                | "học phí tín chỉ"
+                | "hoc phi tin chi"
+                | "học phí học kỳ"
+                | "hoc phi hoc ky"
+                | "thu học phí"
+                | "thu hoc phi"
+        );
+
+    let raw = if !note_trim.is_empty() && fee_is_generic {
+        note_trim.to_string()
+    } else if !note_trim.is_empty() && note_trim.to_lowercase().contains(&fee_lower) {
+        note_trim.to_string()
+    } else if !fee_trim.is_empty() && !note_trim.is_empty() && !fee_is_generic {
+        format!("{fee_trim} ({note_trim})")
+    } else if !fee_trim.is_empty() {
+        fee_trim.to_string()
+    } else {
+        "Học phí".to_string()
+    };
+
+    let prefixes = [
+        "thu học phí lớp học phần",
+        "thu học phí học phần",
+        "thu học phí môn học",
+        "thu học phí môn",
+        "thu học phí lớp",
+        "thu học phí",
+        "học phí lớp học phần",
+        "học phí học phần",
+        "học phí môn học",
+        "học phí môn",
+        "học phí lớp",
+        "hoc phi lop hoc phan",
+        "hoc phi hoc phan",
+        "hoc phi mon hoc",
+        "hoc phi mon",
+        "học phí",
+        "hoc phi",
+    ];
+
+    let raw_lower = raw.to_lowercase();
+    for pref in prefixes {
+        if raw_lower.starts_with(pref) {
+            let stripped: String = raw.chars().skip(pref.chars().count()).collect();
+            let rest = stripped
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '-' || c == '–');
+            if !rest.is_empty() {
+                let mut chars = rest.chars();
+                if let Some(first) = chars.next() {
+                    return format!("{}{}", first.to_uppercase(), chars.as_str());
+                }
+            }
+        }
+    }
+
+    raw
 }
 
 #[cfg(test)]
@@ -323,8 +394,9 @@ mod tests {
         assert!(picked.name.contains("Học kỳ chính"));
 
         let hosts = failover_host_list("https://sinhvien1.tlu.edu.vn/");
-        assert_eq!(hosts[0], "https://sinhvien1.tlu.edu.vn");
-        assert!(hosts.iter().any(|h| h.contains("svbackup.tlu.edu.vn")));
+        assert_eq!(hosts, vec!["https://sinhvien1.tlu.edu.vn".to_string()]);
+        assert!(!hosts.iter().any(|h| h.contains("sinhvien.tlu.edu.vn")));
+        assert!(!hosts.iter().any(|h| h.contains("sv.tlu.edu.vn")));
         assert!(is_retryable_error(&TluError::Server {
             status: 502,
             message: "Bad Gateway".to_string()
@@ -333,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn schedules_exam_3_days_before_and_class_30_mins_before() {
+    fn schedules_exam_3_days_before_and_today_tomorrow_classes_realtime() {
         let demo = build_demo_dataset();
         let now = chrono::Utc::now();
         let reminders = build_upcoming_reminders(
@@ -356,18 +428,61 @@ mod tests {
             .collect();
 
         assert!(!exam_alerts.is_empty());
-        assert!(!class_alerts.is_empty());
         assert!(exam_alerts[0].title.starts_with("Lịch thi: "));
         assert!(exam_alerts[0].body.starts_with("Bạn sẽ thi môn "));
         assert!(exam_alerts[0].body.contains(" lúc "));
         assert!(exam_alerts[0].body.contains(", ngày "));
         assert!(exam_alerts[0].body.contains(" tại phòng "));
         assert!(!exam_alerts[0].body.contains("3 ngày"));
-        assert!(class_alerts[0].body.starts_with("30 phút nữa bạn sẽ học môn "));
-        assert!(class_alerts[0].body.contains(" tại phòng "));
         // Verify first demo exam (in 4 days) fires ~1 day from now (3 days prior)
         let diff_hours = (exam_alerts[0].fire_at_secs - now.timestamp()) / 3600;
         assert!(diff_hours >= 0 && diff_hours <= 48);
+
+        // Every class reminder must be strictly within today + tomorrow (<= 48h away)
+        for ca in &class_alerts {
+            assert!(ca.body.starts_with("30 phút nữa bạn sẽ học môn "));
+            assert!(ca.body.contains(" tại phòng "));
+            let hrs_until = (ca.event_at_secs - now.timestamp()) / 3600;
+            assert!(hrs_until >= 0 && hrs_until <= 48);
+            let (countdown, detail) = format_reminder_display(ca, now);
+            assert!(countdown.starts_with("Còn "));
+            assert!(!detail.contains("30 phút nữa"));
+        }
+
+        // Realtime countdown formatting checks
+        assert_eq!(format_countdown_vn(now, now.timestamp() + 25 * 60), "Còn 25 phút");
+        assert_eq!(
+            format_countdown_vn(now, now.timestamp() + 2 * 3600 + 15 * 60),
+            "Còn 2 giờ 15 phút"
+        );
+        assert_eq!(
+            format_countdown_vn(now, now.timestamp() + 3 * 86400 + 4 * 3600),
+            "Còn 3 ngày 4 giờ"
+        );
+    }
+
+    #[test]
+    fn cleans_redundant_tuition_labels() {
+        assert_eq!(
+            format_tuition_detail_label(
+                "Học phí",
+                "Học phí môn Cấu trúc dữ liệu và giải thuật (3 TC)"
+            ),
+            "Cấu trúc dữ liệu và giải thuật (3 TC)"
+        );
+        assert_eq!(
+            format_tuition_detail_label("Học phí tín chỉ", "Học phí học phần Giải tích 2"),
+            "Giải tích 2"
+        );
+        assert_eq!(
+            format_tuition_detail_label("Học phí môn Lập trình Rust", ""),
+            "Lập trình Rust"
+        );
+        assert_eq!(
+            format_tuition_detail_label("Bảo hiểm y tế", "2026-2027"),
+            "Bảo hiểm y tế (2026-2027)"
+        );
+        assert_eq!(format_tuition_detail_label("Học phí", ""), "Học phí");
     }
 
     #[test]

@@ -119,13 +119,11 @@ pub fn TuitionView() -> Element {
                                                         d.amount
                                                     };
                                                     let formatted_amount = format_vnd(detail_amount);
+                                                    let label = tlu_core::format_tuition_detail_label(&d.fee_name, &d.note);
                                                     rsx! {
-                                                        div { class: "row", style: "font-size: 13px;",
-                                                            div {
-                                                                div { "{d.fee_name}" }
-                                                                if !d.note.is_empty() {
-                                                                    div { class: "muted", style: "font-size: 11.5px;", "{d.note}" }
-                                                                }
+                                                        div { class: "row", style: "font-size: 13.5px; gap: 12px;",
+                                                            div { style: "min-width: 0; flex: 1; line-height: 1.35;",
+                                                                "{label}"
                                                             }
                                                             span { style: "font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums;",
                                                                 "{formatted_amount}"

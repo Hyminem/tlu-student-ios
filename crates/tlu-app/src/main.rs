@@ -1,5 +1,6 @@
+use chrono::Utc;
 use dioxus::prelude::*;
-use tlu_core::ReminderKind;
+use tlu_core::{format_reminder_display, ReminderKind};
 
 mod components;
 mod state;
@@ -66,6 +67,23 @@ pub fn App() -> Element {
 #[component]
 fn AuthenticatedShell() -> Element {
     let mut state = use_context::<AppState>();
+    let mut now_utc = use_signal(Utc::now);
+
+    // Live realtime clock tick every 30s while the notification panel is open
+    use_effect(move || {
+        if *state.show_notifications_panel.read() {
+            now_utc.set(Utc::now());
+            spawn(async move {
+                while *state.show_notifications_panel.read() {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    if *state.show_notifications_panel.read() {
+                        now_utc.set(Utc::now());
+                    }
+                }
+            });
+        }
+    });
+
     let active_tab = *state.active_tab.read();
     let user = state.user.read().clone();
     let loading = *state.loading.read();
@@ -75,6 +93,7 @@ fn AuthenticatedShell() -> Element {
     let reminders = state.scheduled_reminders.read().clone();
     let err = state.error_banner.read().clone();
     let toast = state.toast_message.read().clone();
+    let current_now = *now_utc.read();
 
     let title = match active_tab {
         AppTab::Schedule => "Lịch học",
@@ -117,7 +136,14 @@ fn AuthenticatedShell() -> Element {
                             "position: relative;"
                         },
                         title: "Thông báo lịch học & lịch thi",
-                        onclick: move |_| state.show_notifications_panel.set(!show_notif),
+                        onclick: move |_| {
+                            let opening = !show_notif;
+                            if opening {
+                                state.sync_notifications();
+                                now_utc.set(Utc::now());
+                            }
+                            state.show_notifications_panel.set(opening);
+                        },
                         IconBell { size: 17 }
                         if notif_enabled && !reminders.is_empty() {
                             span {
@@ -162,7 +188,7 @@ fn AuthenticatedShell() -> Element {
             }
 
             main { class: "app-content",
-                // Collapsible Native iOS Local Notifications Panel
+                // Collapsible Native iOS Local Notifications Panel (today + tomorrow classes + upcoming exams)
                 if show_notif {
                     div { class: "card", style: "background: var(--surface-2);",
                         div { class: "row",
@@ -174,7 +200,7 @@ fn AuthenticatedShell() -> Element {
                                     }
                                 }
                                 div { class: "muted", style: "font-size: 12.5px; margin-top: 3px;",
-                                    "Lịch thi báo trước 3 ngày • Lịch học báo trước 30 phút"
+                                    "Lịch học hôm nay & ngày mai (-30 phút) • Lịch thi (-3 ngày)"
                                 }
                             }
                             button {
@@ -188,7 +214,10 @@ fn AuthenticatedShell() -> Element {
                         div { class: "row-wrap", style: "margin-top: 10px;",
                             button {
                                 class: if notif_enabled { "chip active" } else { "chip" },
-                                onclick: move |_| state.toggle_notifications(),
+                                onclick: move |_| {
+                                    state.toggle_notifications();
+                                    now_utc.set(Utc::now());
+                                },
                                 if notif_enabled {
                                     "✓ Đang bật ({reminders.len()} lịch hẹn)"
                                 } else {
@@ -199,19 +228,40 @@ fn AuthenticatedShell() -> Element {
 
                         if notif_enabled {
                             div { class: "row-wrap", style: "margin-top: 8px;",
-                                span { class: "pill pill-amber", "Lịch thi (-3 ngày): {exam_notif_count}" }
-                                span { class: "pill pill-blue", "Lịch học (-30 phút): {class_notif_count}" }
+                                span { class: "pill pill-blue", "Hôm nay & ngày mai: {class_notif_count}" }
+                                span { class: "pill pill-amber", "Lịch thi: {exam_notif_count}" }
                             }
 
-                            if !reminders.is_empty() {
-                                div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 8px;",
-                                    for r in reminders.iter().take(5) {
-                                        div { key: "{r.id}", style: "font-size: 12.5px;",
-                                            div { class: "row",
-                                                span { style: "font-weight: 600;", "{r.title}" }
-                                                span { class: "muted", style: "font-size: 11.5px;", "{r.fire_label}" }
+                            if reminders.is_empty() {
+                                div { class: "divider-item muted", style: "font-size: 12.5px;",
+                                    "Không có lịch học hôm nay/ngày mai hoặc lịch thi sắp tới."
+                                }
+                            } else {
+                                div { class: "divider-item", style: "display: flex; flex-direction: column; gap: 10px;",
+                                    for r in &reminders {
+                                        {
+                                            let (countdown, detail) = format_reminder_display(r, current_now);
+                                            let badge_cls = match r.kind {
+                                                ReminderKind::ExamThreeDaysBefore => "pill pill-amber",
+                                                ReminderKind::ClassThirtyMinutesBefore => "pill pill-blue",
+                                            };
+                                            let heading = match r.kind {
+                                                ReminderKind::ExamThreeDaysBefore => format!("Thi: {}", r.subject_name),
+                                                ReminderKind::ClassThirtyMinutesBefore => r.subject_name.clone(),
+                                            };
+                                            rsx! {
+                                                div { key: "{r.id}", style: "font-size: 12.5px;",
+                                                    div { class: "row", style: "gap: 8px;",
+                                                        span { style: "font-weight: 600;", "{heading}" }
+                                                        span { class: "{badge_cls}", style: "white-space: nowrap; font-size: 11px;",
+                                                            "{countdown}"
+                                                        }
+                                                    }
+                                                    div { class: "muted", style: "font-size: 12px; margin-top: 2px;",
+                                                        "{detail}"
+                                                    }
+                                                }
                                             }
-                                            div { class: "muted", style: "font-size: 12px;", "{r.body}" }
                                         }
                                     }
                                 }
