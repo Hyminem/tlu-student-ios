@@ -165,13 +165,7 @@ pub fn LoginView() -> Element {
                                     class: if base_url.read().contains("sinhvien1") { "chip active" } else { "chip" },
                                     style: "padding: 5px 10px; font-size: 12px;",
                                     onclick: move |_| base_url.set("https://sinhvien1.tlu.edu.vn".to_string()),
-                                    "sinhvien1.tlu.edu.vn"
-                                }
-                                button {
-                                    class: if base_url.read().contains("//sv.tlu") { "chip active" } else { "chip" },
-                                    style: "padding: 5px 10px; font-size: 12px;",
-                                    onclick: move |_| base_url.set("https://sv.tlu.edu.vn".to_string()),
-                                    "sv.tlu.edu.vn"
+                                    "Mặc định: sinhvien1.tlu.edu.vn"
                                 }
                             }
                             input {
@@ -180,7 +174,7 @@ pub fn LoginView() -> Element {
                                 oninput: move |e| base_url.set(e.value()),
                             }
                             div { class: "muted", style: "font-size: 11.5px; line-height: 1.4;",
-                                "Lưu ý: sv.tlu.edu.vn có thể dùng mật khẩu khác với sinhvien1.tlu.edu.vn."
+                                "Chỉ hỗ trợ cổng dùng API /education (mặc định sinhvien1.tlu.edu.vn). Cổng sv.tlu.edu.vn dùng hệ thống ASP.NET cũ nên không hỗ trợ."
                             }
                         }
                     }

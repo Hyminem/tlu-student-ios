@@ -684,13 +684,7 @@ async fn handle_response_text(resp: reqwest::Response) -> TluResult<String> {
     }
 
     if !status.is_success() {
-        let msg = extract_server_message(&body).unwrap_or_else(|| {
-            if body.len() > 240 {
-                format!("{}...", &body[..240])
-            } else {
-                body.clone()
-            }
-        });
+        let msg = summarize_error_body(status.as_u16(), &body);
         return Err(TluError::Server {
             status: status.as_u16(),
             message: msg,
@@ -705,8 +699,37 @@ fn is_invalid_token_body(body: &str) -> bool {
     trimmed.starts_with('{') && trimmed.contains("\"error\"") && trimmed.contains("invalid_token")
 }
 
+pub fn summarize_error_body(status: u16, body: &str) -> String {
+    if let Some(msg) = extract_server_message(body) {
+        return msg;
+    }
+    let trimmed = body.trim();
+    let lower = trimmed.to_lowercase();
+    let is_html = lower.starts_with("<!doctype")
+        || lower.starts_with("<html")
+        || (lower.contains("<html") && lower.contains("<body"));
+    if is_html {
+        return match status {
+            404 => "Cổng này không hỗ trợ API đăng nhập (/education). Vui lòng dùng sinhvien1.tlu.edu.vn."
+                .to_string(),
+            502 | 503 | 504 => {
+                "Máy chủ TLU đang quá tải hoặc bảo trì, vui lòng thử lại sau.".to_string()
+            }
+            _ => format!("Máy chủ trả về trang HTML lỗi (HTTP {status})."),
+        };
+    }
+    if trimmed.chars().count() > 220 {
+        let truncated: String = trimmed.chars().take(220).collect();
+        format!("{truncated}…")
+    } else if trimmed.is_empty() {
+        format!("Máy chủ phản hồi rỗng (HTTP {status}).")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn map_login_error(status: u16, body: &str) -> TluError {
-    let detail = extract_server_message(body).unwrap_or_else(|| body.to_string());
+    let detail = summarize_error_body(status, body);
     let lower = detail.to_lowercase();
     if status == 400
         || status == 401

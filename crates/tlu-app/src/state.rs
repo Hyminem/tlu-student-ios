@@ -99,6 +99,9 @@ pub struct AppState {
     pub tuition_loaded: Signal<bool>,
     pub grades_loaded: Signal<bool>,
     pub reg_loaded: Signal<bool>,
+    /// Prevents duplicate concurrent requests for the same tab or concurrent token renewals.
+    pub tab_load_in_flight: Signal<Option<AppTab>>,
+    pub reauth_in_flight: Signal<bool>,
 
     // iOS Local Notifications (3 days before exam, 30 min before class)
     pub notifications_enabled: Signal<bool>,
@@ -191,6 +194,8 @@ impl AppState {
             tuition_loaded: use_signal(|| false),
             grades_loaded: use_signal(|| false),
             reg_loaded: use_signal(|| false),
+            tab_load_in_flight: use_signal(|| None),
+            reauth_in_flight: use_signal(|| false),
             notifications_enabled: use_signal(|| true),
             scheduled_reminders: use_signal(Vec::new),
             show_notifications_panel: use_signal(|| false),
@@ -369,6 +374,8 @@ impl AppState {
         self.tuition_loaded.set(false);
         self.grades_loaded.set(false);
         self.reg_loaded.set(false);
+        self.tab_load_in_flight.set(None);
+        self.reauth_in_flight.set(false);
     }
 
     /// Log out of the current session while keeping ALL saved accounts intact for 1-tap switching.
@@ -548,9 +555,35 @@ impl AppState {
     }
 
     /// Silently renew OAuth token for the CURRENTLY active student account if TLU resets sessions (401).
-    /// Distinguishes transient congestion errors (502/504/timeout -> keep hunting & retry!)
-    /// from permanent auth failures (wrong password or no saved credentials).
+    /// Deduplicates concurrent reauth attempts and distinguishes transient congestion errors
+    /// (502/504/timeout -> keep hunting & retry!) from permanent auth failures.
     pub async fn try_silent_reauth(mut self) -> ReauthOutcome {
+        // If another task is already renewing the token, wait for it instead of sending duplicate POST /oauth/token
+        if *self.reauth_in_flight.read() {
+            let old_token = self
+                .client
+                .read()
+                .token()
+                .map(|t| t.access_token.clone());
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                if !*self.reauth_in_flight.read() {
+                    let new_token = self
+                        .client
+                        .read()
+                        .token()
+                        .map(|t| t.access_token.clone());
+                    if new_token.is_some() && new_token != old_token {
+                        return ReauthOutcome::Succeeded;
+                    }
+                    break;
+                }
+            }
+            if *self.reauth_in_flight.read() {
+                return ReauthOutcome::RetryableError("Đang gia hạn phiên đăng nhập...".to_string());
+            }
+        }
+
         let active_code = self.user.read().as_ref().map(|u| u.student_code.clone());
         let creds = self.session_credentials.read().clone().or_else(|| {
             let accounts = load_saved_accounts();
@@ -569,12 +602,14 @@ impl AppState {
 
         let Some((u, p)) = creds else {
             return ReauthOutcome::PermanentFailure(
-                "Chưa lưu tài khoản để tự gia hạn phiên. Hãy đăng nhập lại.".to_string(),
+                "Phiên đăng nhập hết hạn và chưa lưu mật khẩu để tự gia hạn. Hãy đăng nhập lại."
+                    .to_string(),
             );
         };
 
+        self.reauth_in_flight.set(true);
         let mut cli = self.client.read().clone();
-        match cli.login(&u, &p).await {
+        let outcome = match cli.login(&u, &p).await {
             Ok(token) => {
                 if let Some(user) = self.user.read().clone() {
                     let _ = storage::save_session(&SavedSession {
@@ -585,29 +620,48 @@ impl AppState {
                 }
                 self.session_credentials.set(Some((u, p)));
                 self.client.set(cli);
-                self.push_hunt_log("✓ Đã tự xin token mới thành công — tiếp tục săn môn");
+                tlu_core::log_info(
+                    tlu_core::LogCategory::Auth,
+                    "✓ Đã tự xin token mới thành công từ tài khoản đã lưu",
+                    "",
+                );
+                if *self.hunt_running.read() {
+                    self.push_hunt_log("✓ Đã tự xin token mới thành công — tiếp tục săn môn");
+                }
                 ReauthOutcome::Succeeded
             }
             Err(e) if is_retryable_error(&e) => ReauthOutcome::RetryableError(e.to_string()),
             Err(e) => ReauthOutcome::PermanentFailure(e.to_string()),
-        }
+        };
+        self.reauth_in_flight.set(false);
+        outcome
     }
 
     /// Load semester metadata + course hours once on demand (shared by Schedule, Exams, Registration).
-    async fn ensure_semesters_loaded(&mut self) -> Option<tlu_core::Semester> {
+    /// Immediately stops and returns `Err(TluError::SessionExpired)` on HTTP 401 so we never cascade
+    /// into extra failed GET requests with an expired token.
+    async fn ensure_semesters_loaded(&mut self) -> Result<Option<tlu_core::Semester>, TluError> {
         if !self.semesters.read().is_empty() {
             let sem_id = *self.selected_semester_id.read();
             let list = self.semesters.read().clone();
-            return list
+            return Ok(list
                 .iter()
                 .find(|s| s.id == sem_id)
                 .cloned()
-                .or_else(|| list.first().cloned());
+                .or_else(|| list.first().cloned()));
         }
 
         let cli = self.client.read().clone();
-        let current_sem = cli.get_current_semester().await.ok();
-        let years = cli.get_school_years().await.unwrap_or_default();
+        let current_sem = match cli.get_current_semester().await {
+            Ok(sem) => Some(sem),
+            Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
+            Err(_) => None,
+        };
+        let years = match cli.get_school_years().await {
+            Ok(y) => y,
+            Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
+            Err(_) => Vec::new(),
+        };
         let mut sems = flatten_semesters(&years);
         if let Some(ref cur) = current_sem {
             if !sems.iter().any(|s| s.id == cur.id) {
@@ -622,8 +676,10 @@ impl AppState {
 
         self.semesters.set(sems);
 
-        if let Ok(hours) = cli.get_course_hours().await {
-            self.course_hours.set(hours);
+        match cli.get_course_hours().await {
+            Ok(hours) => self.course_hours.set(hours),
+            Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
+            Err(_) => {}
         }
 
         if let Some(ref sem) = target_sem {
@@ -631,7 +687,7 @@ impl AppState {
             self.selected_week
                 .set(academic_week_for_date(sem, today_vn()));
         }
-        target_sem
+        Ok(target_sem)
     }
 
     /// Lazily load ONLY the data required for `tab` if not yet fetched.
@@ -665,34 +721,28 @@ impl AppState {
         self.load_tab_data(tab).await;
     }
 
-    async fn load_tab_data(&mut self, tab: AppTab) {
-        self.loading.set(true);
-        self.error_banner.set(None);
+    async fn load_tab_data_once(&mut self, tab: AppTab) -> Result<(), TluError> {
         let cli = self.client.read().clone();
 
         match tab {
             AppTab::Schedule => {
-                if let Some(sem) = self.ensure_semesters_loaded().await {
-                    match cli.get_schedule(sem.id).await {
-                        Ok(list) => {
-                            self.courses.set(list);
-                            self.schedule_loaded.set(true);
-                            self.sync_notifications();
-                        }
-                        Err(e) => self.error_banner.set(Some(e.to_string())),
-                    }
+                if let Some(sem) = self.ensure_semesters_loaded().await? {
+                    let list = cli.get_schedule(sem.id).await?;
+                    self.courses.set(list);
+                    self.schedule_loaded.set(true);
+                    self.sync_notifications();
                 }
             }
             AppTab::Exams => {
-                if let Some(sem) = self.ensure_semesters_loaded().await {
-                    self.load_exams_for_semester(sem.id).await;
+                if let Some(sem) = self.ensure_semesters_loaded().await? {
+                    self.load_exams_for_semester_inner(sem.id).await?;
                     self.exams_loaded.set(true);
                 }
             }
             AppTab::Registration => {
                 let mut period_id = *self.selected_reg_period_id.read();
                 if period_id == 0 {
-                    if let Some(sem) = self.ensure_semesters_loaded().await {
+                    if let Some(sem) = self.ensure_semesters_loaded().await? {
                         if let Some(p) = pick_main_register_period(&sem.register_periods) {
                             period_id = p.id;
                             self.selected_reg_period_id.set(period_id);
@@ -700,67 +750,119 @@ impl AppState {
                     }
                 }
                 if period_id != 0 {
-                    self.load_registration_for_period(period_id).await;
+                    self.fetch_registration_for_period_inner(period_id).await?;
                     self.reg_loaded.set(true);
                 }
             }
-            AppTab::Tuition => match cli.get_tuition().await {
-                Ok(t) => {
-                    self.tuition.set(Some(t));
-                    self.tuition_loaded.set(true);
-                }
-                Err(e) => self.error_banner.set(Some(e.to_string())),
-            },
+            AppTab::Tuition => {
+                let t = cli.get_tuition().await?;
+                self.tuition.set(Some(t));
+                self.tuition_loaded.set(true);
+            }
             AppTab::Grades => {
-                let loaded_grades = match cli.get_grades().await {
-                    Ok(g) => {
-                        self.grades.set(g.clone());
-                        self.grades_loaded.set(true);
-                        g
-                    }
-                    Err(e) => {
-                        self.error_banner.set(Some(e.to_string()));
-                        Vec::new()
-                    }
-                };
-                if let Ok(prog) = cli.get_education_program(&loaded_grades).await {
-                    let cls_code = prog.program_info.class_code.clone();
-                    if !cls_code.is_empty() {
-                        let active_code = {
-                            let mut u_guard = self.user.write();
-                            if let Some(ref mut u) = *u_guard {
-                                if u.class_name.is_empty() {
-                                    u.class_name = cls_code.clone();
-                                    let _ = storage::save_last_profile(u);
+                let loaded_grades = cli.get_grades().await?;
+                self.grades.set(loaded_grades.clone());
+                self.grades_loaded.set(true);
+
+                match cli.get_education_program(&loaded_grades).await {
+                    Ok(prog) => {
+                        let cls_code = prog.program_info.class_code.clone();
+                        if !cls_code.is_empty() {
+                            let active_code = {
+                                let mut u_guard = self.user.write();
+                                if let Some(ref mut u) = *u_guard {
+                                    if u.class_name.is_empty() {
+                                        u.class_name = cls_code.clone();
+                                        let _ = storage::save_last_profile(u);
+                                    }
+                                    Some(u.student_code.clone())
+                                } else {
+                                    None
                                 }
-                                Some(u.student_code.clone())
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(code) = active_code {
-                            let maybe_acc = self
-                                .saved_accounts
-                                .read()
-                                .iter()
-                                .find(|a| a.student_code.eq_ignore_ascii_case(&code))
-                                .cloned();
-                            if let Some(mut acc) = maybe_acc {
-                                if acc.class_name.is_empty() {
-                                    acc.class_name = cls_code;
-                                    if let Ok(updated) = upsert_saved_account(acc) {
-                                        self.saved_accounts.set(updated);
+                            };
+                            if let Some(code) = active_code {
+                                let maybe_acc = self
+                                    .saved_accounts
+                                    .read()
+                                    .iter()
+                                    .find(|a| a.student_code.eq_ignore_ascii_case(&code))
+                                    .cloned();
+                                if let Some(mut acc) = maybe_acc {
+                                    if acc.class_name.is_empty() {
+                                        acc.class_name = cls_code;
+                                        if let Ok(updated) = upsert_saved_account(acc) {
+                                            self.saved_accounts.set(updated);
+                                        }
                                     }
                                 }
                             }
                         }
+                        self.education_program.set(Some(prog));
                     }
-                    self.education_program.set(Some(prog));
+                    Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
+                    Err(_) => {}
                 }
             }
         }
+        Ok(())
+    }
 
+    async fn load_tab_data(&mut self, tab: AppTab) {
+        if *self.tab_load_in_flight.read() == Some(tab) {
+            return;
+        }
+        self.tab_load_in_flight.set(Some(tab));
+        self.loading.set(true);
+        self.error_banner.set(None);
+
+        let res = self.load_tab_data_once(tab).await;
+        match res {
+            Ok(()) => {}
+            Err(TluError::SessionExpired) => {
+                tlu_core::log_info(
+                    tlu_core::LogCategory::Auth,
+                    "Phiên hết hạn (401) — đang tự gia hạn token cho tab hiện tại",
+                    "",
+                );
+                match self.try_silent_reauth().await {
+                    ReauthOutcome::Succeeded => {
+                        if let Err(e) = self.load_tab_data_once(tab).await {
+                            self.handle_tab_load_error(tab, e);
+                        }
+                    }
+                    ReauthOutcome::RetryableError(err) => {
+                        self.error_banner.set(Some(format!(
+                            "Cổng trường đang nghẽn khi gia hạn phiên: {err}"
+                        )));
+                    }
+                    ReauthOutcome::PermanentFailure(reason) => {
+                        self.error_banner.set(Some(reason));
+                    }
+                }
+            }
+            Err(e) => {
+                self.handle_tab_load_error(tab, e);
+            }
+        }
+
+        self.tab_load_in_flight.set(None);
         self.loading.set(false);
+    }
+
+    fn handle_tab_load_error(&mut self, tab: AppTab, err: TluError) {
+        if tab == AppTab::Registration {
+            let period_id = *self.selected_reg_period_id.read();
+            if let Ok(Some(cached)) = storage::load_registration_cache(Some(period_id))
+                .or_else(|_| storage::load_registration_cache(None))
+            {
+                let label = format_cache_time(cached.saved_at_ms);
+                self.reg_cache_label.set(Some(label));
+                self.reg_from_offline_cache.set(true);
+                self.registration.set(Some(cached.data));
+                return;
+            }
+        }
+        self.error_banner.set(Some(err.to_string()));
     }
 
     pub async fn switch_semester(mut self, semester_id: i64) {
@@ -777,17 +879,37 @@ impl AppState {
         }
 
         self.loading.set(true);
+        self.error_banner.set(None);
         let cli = self.client.read().clone();
-        match cli.get_schedule(semester_id).await {
-            Ok(list) => self.courses.set(list),
-            Err(e) => self.error_banner.set(Some(e.to_string())),
+        let res = match cli.get_schedule(semester_id).await {
+            Ok(list) => {
+                self.courses.set(list);
+                self.load_exams_for_semester_inner(semester_id).await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(TluError::SessionExpired) = res {
+            if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
+                let retry_cli = self.client.read().clone();
+                match retry_cli.get_schedule(semester_id).await {
+                    Ok(list) => {
+                        self.courses.set(list);
+                        let _ = self.load_exams_for_semester_inner(semester_id).await;
+                    }
+                    Err(e) => self.error_banner.set(Some(e.to_string())),
+                }
+            } else {
+                self.error_banner
+                    .set(Some(TluError::SessionExpired.to_string()));
+            }
+        } else if let Err(e) = res {
+            self.error_banner.set(Some(e.to_string()));
         }
-        self.load_exams_for_semester(semester_id).await;
         self.sync_notifications();
         self.loading.set(false);
     }
 
-    pub async fn load_exams_for_semester(mut self, semester_id: i64) {
+    async fn load_exams_for_semester_inner(&mut self, semester_id: i64) -> Result<(), TluError> {
         let cli = self.client.read().clone();
         match cli.get_exam_periods(semester_id).await {
             Ok(periods) => {
@@ -796,17 +918,24 @@ impl AppState {
                 self.selected_exam_period_id.set(picked_id);
                 if picked_id != 0 {
                     let round = *self.selected_exam_round.read();
-                    if let Ok(rooms) = cli.get_exam_rooms(semester_id, picked_id, round).await {
-                        self.exam_rooms.set(rooms);
-                        self.sync_notifications();
+                    match cli.get_exam_rooms(semester_id, picked_id, round).await {
+                        Ok(rooms) => {
+                            self.exam_rooms.set(rooms);
+                            self.sync_notifications();
+                        }
+                        Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
+                        Err(_) => {}
                     }
                 } else {
                     self.exam_rooms.set(Vec::new());
                 }
+                Ok(())
             }
+            Err(TluError::SessionExpired) => Err(TluError::SessionExpired),
             Err(_) => {
                 self.exam_periods.set(Vec::new());
                 self.exam_rooms.set(Vec::new());
+                Ok(())
             }
         }
     }
@@ -817,44 +946,64 @@ impl AppState {
         let sem_id = *self.selected_semester_id.read();
         let cli = self.client.read().clone();
         self.loading.set(true);
+        self.error_banner.set(None);
         match cli.get_exam_rooms(sem_id, period_id, round).await {
             Ok(rooms) => {
                 self.exam_rooms.set(rooms);
                 self.sync_notifications();
+            }
+            Err(TluError::SessionExpired) => {
+                if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
+                    let retry_cli = self.client.read().clone();
+                    match retry_cli.get_exam_rooms(sem_id, period_id, round).await {
+                        Ok(rooms) => {
+                            self.exam_rooms.set(rooms);
+                            self.sync_notifications();
+                        }
+                        Err(e) => self.error_banner.set(Some(e.to_string())),
+                    }
+                } else {
+                    self.error_banner
+                        .set(Some(TluError::SessionExpired.to_string()));
+                }
             }
             Err(e) => self.error_banner.set(Some(e.to_string())),
         }
         self.loading.set(false);
     }
 
-    pub async fn load_registration_for_period(mut self, period_id: i64) {
+    async fn fetch_registration_for_period_inner(&mut self, period_id: i64) -> Result<(), TluError> {
         self.selected_reg_period_id.set(period_id);
         let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
-            return;
+            return Ok(());
         };
-        self.loading.set(true);
         let cli = self.client.read().clone();
-        match cli.get_registration_data(person_id, period_id).await {
-            Ok(data) => {
-                if let Ok(cached) = storage::save_registration_cache(&data) {
-                    self.reg_cache_label
-                        .set(Some(format_cache_time(cached.saved_at_ms)));
+        let data = cli.get_registration_data(person_id, period_id).await?;
+        if let Ok(cached) = storage::save_registration_cache(&data) {
+            self.reg_cache_label
+                .set(Some(format_cache_time(cached.saved_at_ms)));
+        }
+        self.reg_from_offline_cache.set(false);
+        self.registration.set(Some(data));
+        Ok(())
+    }
+
+    pub async fn load_registration_for_period(mut self, period_id: i64) {
+        self.loading.set(true);
+        self.error_banner.set(None);
+        match self.fetch_registration_for_period_inner(period_id).await {
+            Ok(()) => {}
+            Err(TluError::SessionExpired) => {
+                if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
+                    if let Err(e) = self.fetch_registration_for_period_inner(period_id).await {
+                        self.handle_tab_load_error(AppTab::Registration, e);
+                    }
+                } else {
+                    self.handle_tab_load_error(AppTab::Registration, TluError::SessionExpired);
                 }
-                self.reg_from_offline_cache.set(false);
-                self.registration.set(Some(data));
             }
             Err(e) => {
-                if let Ok(Some(cached)) = storage::load_registration_cache(Some(period_id))
-                    .or_else(|_| storage::load_registration_cache(None))
-                {
-                    let label = format_cache_time(cached.saved_at_ms);
-                    self.reg_cache_label.set(Some(label));
-                    self.reg_from_offline_cache.set(true);
-                    self.registration.set(Some(cached.data));
-                } else {
-                    self.registration.set(None);
-                    self.error_banner.set(Some(e.to_string()));
-                }
+                self.handle_tab_load_error(AppTab::Registration, e);
             }
         }
         self.loading.set(false);

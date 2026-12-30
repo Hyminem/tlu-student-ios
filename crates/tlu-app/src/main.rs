@@ -29,12 +29,14 @@ pub fn App() -> Element {
     let state = AppState::init();
     use_context_provider(|| state);
 
+    let mut startup_loaded = use_signal(|| false);
     use_effect(move || {
-        if *state.is_authenticated.read()
-            && !*state.rush_mode.read()
-            && !*state.schedule_loaded.read()
-        {
-            let tab = *state.active_tab.read();
+        if *startup_loaded.peek() {
+            return;
+        }
+        startup_loaded.set(true);
+        if *state.is_authenticated.peek() && !*state.rush_mode.peek() {
+            let tab = *state.active_tab.peek();
             spawn(async move {
                 state.ensure_tab_loaded(tab).await;
             });

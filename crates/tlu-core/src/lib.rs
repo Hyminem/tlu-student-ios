@@ -587,5 +587,18 @@ mod tests {
 
         clear_saved_accounts();
     }
+
+    #[test]
+    fn summarizes_html_error_pages_cleanly() {
+        let aspnet_404 = "<!DOCTYPE html><html><head><title>The resource cannot be found.</title></head><body><h1>Server Error</h1></body></html>";
+        let msg_404 = client::summarize_error_body(404, aspnet_404);
+        assert!(msg_404.contains("sinhvien1.tlu.edu.vn"));
+        assert!(!msg_404.contains("<html"));
+
+        let nginx_502 = "<html><body>502 Bad Gateway</body></html>";
+        let msg_502 = client::summarize_error_body(502, nginx_502);
+        assert!(msg_502.contains("quá tải"));
+        assert!(!msg_502.contains("<html"));
+    }
 }
 

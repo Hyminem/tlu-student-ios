@@ -83,7 +83,7 @@ jobs:
           set_or_add "CFBundleDisplayName" "string" "TLU Student"
           set_or_add "CFBundleName" "string" "TLU Student"
           set_or_add "CFBundleIdentifier" "string" "com.hyminem.tlustudent"
-          set_or_add "CFBundleShortVersionString" "string" "1.0.5"
+          set_or_add "CFBundleShortVersionString" "string" "1.0.6"
           set_or_add "CFBundleVersion" "string" "${{ github.run_number }}"
           set_or_add "CFBundleDevelopmentRegion" "string" "vi"
           set_or_add "MinimumOSVersion" "string" "15.0"
