@@ -550,13 +550,15 @@ pub fn RegistrationView() -> Element {
                         })
                         .collect();
 
-                    let include_unloaded = !subject.classes_loaded
-                        && matches!(active_filter, RegFilter::All | RegFilter::Available | RegFilter::NoConflict)
-                        && (query.is_empty()
-                            || subject.subject_name.to_lowercase().contains(&query)
-                            || subject.subject_code.to_lowercase().contains(&query));
+                    let matches_subject_query = query.is_empty()
+                        || subject.subject_name.to_lowercase().contains(&query)
+                        || subject.subject_code.to_lowercase().contains(&query);
+                    let keep_subject_row = matches_subject_query
+                        && (active_filter == RegFilter::All
+                            || (!subject.classes_loaded
+                                && matches!(active_filter, RegFilter::Available | RegFilter::NoConflict)));
 
-                    if !evals.is_empty() || include_unloaded {
+                    if !evals.is_empty() || keep_subject_row {
                         evals.sort_by(|a, b| {
                             let rank = |e: &EvaluatedClass<'_>| -> u8 {
                                 if e.cls.is_selected {

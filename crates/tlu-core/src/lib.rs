@@ -190,12 +190,25 @@ mod tests {
         assert_eq!(subjs[0].subject_name, "Bóng chuyền");
         assert_eq!(subjs[0].credits, 1);
 
-        let cls_html = r#"<tbody><tr data-guidlhp="abc-guid-1" data-mhmaster=""><td>1</td><td>262_BC221_01</td><td>45/60</td><td>Đang mở</td></tr></tbody>"#;
+        // Test 3-column ASC LopHocPhanChoDangKy HTML (STT | Thông tin lớp HP | Đã đăng ký)
+        let cls_html = r#"<tbody><tr onclick="SelectLopHocPhanChoDangKy(this);" data-guidlhp="abc-guid-1" data-mhmaster=""><td>1</td><td>Bóng chuyền<br/>Trạng thái: Chờ sinh viên đăng ký<br/>Mã lớp học phần: 262_BC221_01</td><td>45/60</td></tr></tbody>"#;
         let classes = parse_open_classes_html(cls_html, 16, "BC221", "Bóng chuyền", 1, "");
         assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0].code, "262_BC221_01");
         assert_eq!(classes[0].number_student, 45);
         assert_eq!(classes[0].max_student, 60);
+        assert!(!classes[0].is_full);
         assert_eq!(classes[0].raw_json["guid_lhp"], "abc-guid-1");
+
+        // Test 2-column ASC ChiTietLopHocPhanChoDangKy HTML
+        let detail_html = r#"<tbody><tr class="tr-chitietlichdangky" data-guididdk="dk-guid-9" data-nhomth="1"><td>1</td><td>Thứ 2 (Tiết 1 - 3)<br/>Phòng: 305-C1<br/>GV: Nguyễn Văn A<br/>19/01/2027 - 15/03/2027</td></tr></tbody>"#;
+        let (slots, guid_dk, nhom) = crate::sv_portal::parse_class_detail_slots_html(detail_html, 0);
+        assert_eq!(guid_dk.as_deref(), Some("dk-guid-9"));
+        assert_eq!(nhom, Some(1));
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].day_of_week, 2);
+        assert_eq!(slots[0].start_hour, 1);
+        assert_eq!(slots[0].end_hour, 3);
 
         let ok = parse_asc_action_json(r#"{"Code":"00","Message":"Đăng ký thành công"}"#).unwrap();
         assert!(ok.success);

@@ -736,6 +736,27 @@ impl TluClient {
             &subject.ma_mon_cha,
         );
 
+        if classes.is_empty() && html.len() > 500 {
+            let preview: String = html
+                .find("<tbody")
+                .map(|p| &html[p..])
+                .unwrap_or(&html)
+                .chars()
+                .take(260)
+                .collect();
+            crate::logger::log_warn(
+                crate::logger::LogCategory::Reg,
+                format!("{} trả về 0 lớp từ {}B HTML", subject.subject_code, html.len()),
+                preview.replace('\r', " ").replace('\n', " "),
+            );
+        } else {
+            crate::logger::log_info(
+                crate::logger::LogCategory::Reg,
+                format!("Đã tải {} lớp học phần cho {}", classes.len(), subject.subject_code),
+                "",
+            );
+        }
+
         // Fetch timetable & registration GUID for each class section (sequentially to avoid flooding)
         for cls in &mut classes {
             let guid = cls

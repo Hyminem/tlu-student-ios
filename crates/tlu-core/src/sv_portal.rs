@@ -1121,6 +1121,7 @@ pub fn parse_registered_classes_html(html: &str, period_id: i64) -> Vec<Registra
 }
 
 /// Parse `POST /SinhVienDangKy/LopHocPhanChoDangKy` HTML into selectable `Vec<RegistrationClass>`.
+/// Supports both 3-column (`STT | Thông tin lớp HP | Đã đăng ký`) and 4+-column ASC tables.
 pub fn parse_open_classes_html(
     html: &str,
     period_id: i64,
@@ -1131,31 +1132,36 @@ pub fn parse_open_classes_html(
 ) -> Vec<RegistrationClass> {
     let tr_re = Regex::new(r"(?is)<tr([^>]*)>(.*?)</tr>").unwrap();
     let cap_re = Regex::new(r"(\d+)\s*/\s*(\d+)").unwrap();
+    let code_re = Regex::new(r"(?i)Mã\s*(?:lớp\s*học\s*phần|LHP)\s*:\s*([A-Za-z0-9._-]+)").unwrap();
+    let status_re = Regex::new(r"(?i)Trạng\s*thái\s*:\s*([^|\n]+)").unwrap();
     let mut out = Vec::new();
 
     for cap in tr_re.captures_iter(html) {
         let attrs = &cap[1];
         let body = &cap[2];
-        let Some(guid) = extract_attr(attrs, "data-guidlhp") else {
-            continue;
-        };
+        let guid = extract_attr(attrs, "data-guidlhp")
+            .or_else(|| extract_attr(body, "data-guidlhp"))
+            .or_else(|| extract_attr(attrs, "data-guid"))
+            .unwrap_or_default();
         if guid.is_empty() {
             continue;
         }
         let row_ma_mon_cha = extract_attr(attrs, "data-mhmaster")
+            .or_else(|| extract_attr(body, "data-mhmaster"))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| ma_mon_cha.to_string());
 
         let cells = extract_td_cells(body);
-        if cells.len() < 4 {
+        if cells.len() < 2 {
             continue;
         }
         let texts: Vec<String> = cells.iter().map(|(_, c)| clean_html_text(c)).collect();
+        let joined = texts.join(" | ");
 
         // Find capacity cell matching `N/M` (e.g. `45/60`)
         let mut num_sv = 0i32;
         let mut max_sv = 60i32;
-        for t in &texts {
+        for t in texts.iter().rev() {
             if let Some(c) = cap_re.captures(t) {
                 num_sv = c[1].parse().unwrap_or(0);
                 max_sv = c[2].parse().unwrap_or(60);
@@ -1163,26 +1169,58 @@ pub fn parse_open_classes_html(
             }
         }
 
-        // Typical ASC LopHocPhanChoDangKy columns: STT | Thông tin lớp HP (mã + tên + lớp dự kiến) | Đã ĐK (N/M) | Trạng thái
-        let info_cell = texts.get(1).cloned().unwrap_or_default();
-        let code = info_cell
-            .split_whitespace()
-            .find(|tok| tok.contains(subject_code) || tok.chars().filter(|c| c.is_ascii_digit()).count() >= 5)
-            .unwrap_or(&info_cell)
-            .to_string();
-        let status = texts.last().cloned().unwrap_or_default();
+        // Info cell is usually col 1 (after STT col 0), or col 0 if 2-column
+        let info_cell = if texts.len() >= 3 {
+            texts[1].clone()
+        } else {
+            texts[0].clone()
+        };
+
+        let code = code_re
+            .captures(&joined)
+            .map(|c| c[1].trim().to_string())
+            .or_else(|| {
+                info_cell
+                    .split_whitespace()
+                    .find(|tok| {
+                        (!subject_code.is_empty() && tok.contains(subject_code))
+                            || tok.chars().filter(|c| c.is_ascii_digit()).count() >= 5
+                    })
+                    .map(|s| s.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').to_string())
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| info_cell.clone());
+
+        let status = status_re
+            .captures(&joined)
+            .map(|c| c[1].trim().to_string())
+            .unwrap_or_else(|| {
+                texts
+                    .get(3)
+                    .cloned()
+                    .unwrap_or_default()
+            });
+
+        let lower_all = joined.to_lowercase();
         let is_full = (max_sv > 0 && num_sv >= max_sv)
-            || status.to_lowercase().contains("khóa")
-            || status.to_lowercase().contains("đầy");
+            || lower_all.contains("đã khóa")
+            || lower_all.contains("đầy lớp")
+            || lower_all.contains("hết chỗ");
+
+        // Compact display label: remove redundant subject name prefix if present
+        let mut display_code = info_cell.clone();
+        if display_code.len() > 64 {
+            display_code = code.clone();
+        }
 
         let id = stable_id(&format!("lhp-{period_id}-{guid}"));
         out.push(RegistrationClass {
             id,
             code: if code.is_empty() { guid.clone() } else { code },
-            display_code: if info_cell.is_empty() {
+            display_code: if display_code.is_empty() {
                 guid.clone()
             } else {
-                info_cell
+                display_code
             },
             subject_id: stable_id(subject_code),
             subject_name: subject_name.to_string(),
@@ -1207,11 +1245,17 @@ pub fn parse_open_classes_html(
 }
 
 /// Parse `POST /SinhVienDangKy/ChiTietLopHocPhanChoDangKy` HTML into schedule slots + registration GUID.
+/// Handles both multi-column and 2-3 column ASC detail tables where schedule info is packed into 1 cell.
 pub fn parse_class_detail_slots_html(
     html: &str,
     semester_start_ms: i64,
 ) -> (Vec<TimetableSlot>, Option<String>, Option<i32>) {
     let tr_re = Regex::new(r"(?is)<tr([^>]*)>(.*?)</tr>").unwrap();
+    let date_re = Regex::new(r"\d{1,2}/\d{1,2}/\d{4}").unwrap();
+    let room_re = Regex::new(r"(?i)(?:Phòng|Dãy nhà|Cơ sở)\s*:\s*([^|\n]+)").unwrap();
+    let gv_re = Regex::new(r"(?i)(?:GV|Giảng viên)\s*:\s*([^|\n]+)").unwrap();
+    let tiet_re = Regex::new(r"(?i)Tiết\s*[:\s]*(\d{1,2})\s*[-–]\s*(\d{1,2})").unwrap();
+
     let mut slots = Vec::new();
     let mut guid_dk: Option<String> = None;
     let mut nhom_th: Option<i32> = None;
@@ -1219,19 +1263,22 @@ pub fn parse_class_detail_slots_html(
     for cap in tr_re.captures_iter(html) {
         let attrs = &cap[1];
         let body = &cap[2];
-        if let Some(g) = extract_attr(attrs, "data-guididdk") {
+        if let Some(g) = extract_attr(attrs, "data-guididdk").or_else(|| extract_attr(body, "data-guididdk")) {
             if !g.is_empty() && guid_dk.is_none() {
                 guid_dk = Some(g);
             }
         }
-        if let Some(n) = extract_attr(attrs, "data-nhomth").and_then(|s| s.parse::<i32>().ok()) {
+        if let Some(n) = extract_attr(attrs, "data-nhomth")
+            .or_else(|| extract_attr(body, "data-nhomth"))
+            .and_then(|s| s.parse::<i32>().ok())
+        {
             if n > 0 && nhom_th.is_none() {
                 nhom_th = Some(n);
             }
         }
 
         let cells = extract_td_cells(body);
-        if cells.len() < 4 {
+        if cells.is_empty() {
             continue;
         }
         let texts: Vec<String> = cells.iter().map(|(_, c)| clean_html_text(c)).collect();
@@ -1242,9 +1289,15 @@ pub fn parse_class_detail_slots_html(
         }
 
         let day = parse_day_of_week(&joined);
-        let (sp, ep) = parse_period_range(&joined);
+        let (sp, ep) = tiet_re
+            .captures(&joined)
+            .map(|c| {
+                let a = c[1].parse::<u8>().unwrap_or(1).clamp(1, 15);
+                let b = c[2].parse::<u8>().unwrap_or(a).clamp(a, 15);
+                (a, b)
+            })
+            .unwrap_or_else(|| parse_period_range(&joined));
 
-        let date_re = Regex::new(r"\d{1,2}/\d{1,2}/\d{4}").unwrap();
         let dates: Vec<i64> = date_re
             .find_iter(&joined)
             .map(|m| parse_ddmmyyyy_ms(m.as_str()))
@@ -1253,16 +1306,31 @@ pub fn parse_class_detail_slots_html(
         let end_ms = dates.get(1).copied().unwrap_or(start_ms);
         let (w1, w2) = compute_weeks_from_dates(semester_start_ms, start_ms, end_ms);
 
-        let room = texts
-            .iter()
-            .find(|t| t.to_lowercase().contains("phòng") || t.contains('-'))
-            .cloned()
+        let room = room_re
+            .captures(&joined)
+            .map(|c| c[1].trim().to_string())
+            .or_else(|| {
+                texts
+                    .iter()
+                    .find(|t| t.to_lowercase().contains("phòng") || (t.contains('-') && t.len() <= 20))
+                    .cloned()
+            })
             .unwrap_or_default();
-        let teacher = texts
-            .iter()
-            .rev()
-            .find(|t| t.split_whitespace().count() >= 2 && !t.contains('/') && !t.to_lowercase().contains("tiết"))
-            .cloned()
+        let teacher = gv_re
+            .captures(&joined)
+            .map(|c| c[1].trim().to_string())
+            .or_else(|| {
+                texts
+                    .iter()
+                    .rev()
+                    .find(|t| {
+                        t.split_whitespace().count() >= 2
+                            && !t.contains('/')
+                            && !t.to_lowercase().contains("tiết")
+                            && !t.to_lowercase().contains("thứ")
+                    })
+                    .cloned()
+            })
             .unwrap_or_default();
 
         slots.push(TimetableSlot {
