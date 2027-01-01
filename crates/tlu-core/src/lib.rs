@@ -13,7 +13,7 @@ pub mod storage;
 pub mod sv_portal;
 
 pub use client::{TluClient, DEFAULT_TLU_BASE_URL};
-pub use sv_portal::pmt_encrypt_password;
+pub use sv_portal::{is_default_class_for_student, pmt_encrypt_password};
 pub use conflict::{
     detect_conflicts_against_enrolled, detect_conflicts_against_selected, slots_overlap,
     ScheduleConflict,
@@ -555,6 +555,67 @@ mod tests {
         let msg_502 = client::summarize_error_body(502, nginx_502);
         assert!(msg_502.contains("quá tải"));
         assert!(!msg_502.contains("<html"));
+    }
+
+    #[test]
+    fn detects_student_class_and_default_cohort_sections() {
+        let profile_html = r#"
+            <div class="profile">
+                <span>Họ và tên: <b>Nguyễn Văn Mẫu</b></span>
+                <span>Lớp học: <b>66TCNH1</b></span>
+                <span>MSSV: <b>2251060099</b></span>
+            </div>
+        "#;
+        let user = sv_portal::parse_profile_from_html(profile_html, "2251060099");
+        assert_eq!(user.full_name, "Nguyễn Văn Mẫu");
+        assert_eq!(user.class_name, "66TCNH1");
+
+        let open_html = r#"
+            <table>
+                <tbody>
+                    <tr data-guidlhp="guid-1">
+                        <td>1</td>
+                        <td>
+                            <div class="name">Tài chính doanh nghiệp</div>
+                            <div>Trạng thái: Đang lên kế hoạch</div>
+                            <div>Mã lớp học phần: 262_FIN201_66TCNH1_01</div>
+                            <div>Lớp học dự kiến: 66TCNH1</div>
+                        </td>
+                        <td>45/60</td>
+                    </tr>
+                    <tr data-guidlhp="guid-2">
+                        <td>2</td>
+                        <td>
+                            <div class="name">Tài chính doanh nghiệp</div>
+                            <div>Mã lớp học phần: 262_FIN201_66TCNH10_01</div>
+                            <div>Lớp học dự kiến: 66TCNH10</div>
+                        </td>
+                        <td>30/60</td>
+                    </tr>
+                    <tr data-guidlhp="guid-3">
+                        <td>3</td>
+                        <td>
+                            <div class="name">Tài chính doanh nghiệp</div>
+                            <div>Mã lớp học phần: 262_FIN201_66TCNH2_01</div>
+                        </td>
+                        <td>20/60</td>
+                    </tr>
+                </tbody>
+            </table>
+        "#;
+        let classes = sv_portal::parse_open_classes_html(
+            open_html,
+            101,
+            "FIN201",
+            "Tài chính doanh nghiệp",
+            3,
+            "FIN201",
+        );
+        assert_eq!(classes.len(), 3);
+        assert!(is_default_class_for_student(&classes[0], "66TCNH1"));
+        assert!(!is_default_class_for_student(&classes[1], "66TCNH1"));
+        assert!(!is_default_class_for_student(&classes[2], "66TCNH1"));
+        assert!(!is_default_class_for_student(&classes[0], ""));
     }
 }
 

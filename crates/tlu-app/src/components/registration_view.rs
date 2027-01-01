@@ -1,8 +1,9 @@
 use dioxus::prelude::*;
 use tlu_core::{
     class_phase, day_of_week_label, detect_conflicts_against_enrolled,
-    detect_conflicts_against_selected, max_semester_week, registration_split_week, session_phase,
-    sessions_for_registration_classes, RegistrationClass, ScheduleConflict, StudyPhase,
+    detect_conflicts_against_selected, is_default_class_for_student, max_semester_week,
+    registration_split_week, session_phase, sessions_for_registration_classes, RegistrationClass,
+    ScheduleConflict, StudyPhase,
 };
 
 use crate::components::icons::{
@@ -14,6 +15,7 @@ use crate::state::AppState;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegFilter {
     All,
+    MyClass,
     NoConflict,
     Available,
     Pinned,
@@ -71,6 +73,7 @@ struct EvaluatedClass<'a> {
     conflicts: Vec<ScheduleConflict>,
     has_conflict: bool,
     is_pinned: bool,
+    is_my_class: bool,
     phase: StudyPhase,
 }
 
@@ -90,6 +93,12 @@ pub fn RegistrationView() -> Element {
     let reg_data = state.registration.read().clone();
     let enrolled_courses = state.courses.read().clone();
     let loading = *state.loading.read();
+    let student_class = state
+        .user
+        .read()
+        .as_ref()
+        .map(|u| u.class_name.trim().to_string())
+        .unwrap_or_default();
 
     let pinned_list = state.pinned_courses.read().clone();
     let hunt_running = *state.hunt_running.read();
@@ -448,6 +457,16 @@ pub fn RegistrationView() -> Element {
                 },
                 "Tất cả"
             }
+            if !student_class.is_empty() {
+                button {
+                    class: if active_filter == RegFilter::MyClass { "chip active" } else { "chip" },
+                    onclick: move |_| {
+                        filter.set(RegFilter::MyClass);
+                        toggled_subjects.write().clear();
+                    },
+                    "★ Lớp {student_class}"
+                }
+            }
             button {
                 class: if active_filter == RegFilter::NoConflict { "chip active" } else { "chip" },
                 onclick: move |_| {
@@ -502,11 +521,17 @@ pub fn RegistrationView() -> Element {
                         .classes
                         .iter()
                         .filter_map(|cls| {
+                            let expected_cls = cls
+                                .raw_json
+                                .get("expected_class")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
                             let matches_query = query.is_empty()
                                 || subject.subject_name.to_lowercase().contains(&query)
                                 || subject.subject_code.to_lowercase().contains(&query)
                                 || cls.code.to_lowercase().contains(&query)
                                 || cls.display_code.to_lowercase().contains(&query)
+                                || expected_cls.to_lowercase().contains(&query)
                                 || cls.timetables.iter().any(|t| {
                                     t.teacher_name.to_lowercase().contains(&query)
                                         || t.room_name.to_lowercase().contains(&query)
@@ -519,6 +544,7 @@ pub fn RegistrationView() -> Element {
                                 return None;
                             }
                             let is_pinned = pinned_list.iter().any(|p| p.class.id == cls.id);
+                            let is_my_class = is_default_class_for_student(cls, &student_class);
                             let mut conflicts = detect_conflicts_against_selected(cls, &conflict_baseline);
                             for c in detect_conflicts_against_enrolled(cls, &enrolled_courses) {
                                 if !conflicts.iter().any(|x| {
@@ -532,6 +558,7 @@ pub fn RegistrationView() -> Element {
                             let has_conflict = !conflicts.is_empty() || cls.is_overlap_server;
                             let matches_filter = match active_filter {
                                 RegFilter::All => true,
+                                RegFilter::MyClass => is_my_class,
                                 RegFilter::NoConflict => !has_conflict || cls.is_selected,
                                 RegFilter::Available => !cls.is_full && !cls.is_selected,
                                 RegFilter::Pinned => is_pinned,
@@ -545,6 +572,7 @@ pub fn RegistrationView() -> Element {
                                 conflicts,
                                 has_conflict,
                                 is_pinned,
+                                is_my_class,
                                 phase,
                             })
                         })
@@ -556,7 +584,12 @@ pub fn RegistrationView() -> Element {
                     let keep_subject_row = matches_subject_query
                         && (active_filter == RegFilter::All
                             || (!subject.classes_loaded
-                                && matches!(active_filter, RegFilter::Available | RegFilter::NoConflict)));
+                                && matches!(
+                                    active_filter,
+                                    RegFilter::MyClass
+                                        | RegFilter::Available
+                                        | RegFilter::NoConflict
+                                )));
 
                     if !evals.is_empty() || keep_subject_row {
                         evals.sort_by(|a, b| {
@@ -565,12 +598,18 @@ pub fn RegistrationView() -> Element {
                                     0
                                 } else if e.is_pinned {
                                     1
-                                } else if !e.cls.is_full && !e.has_conflict {
+                                } else if e.is_my_class && !e.cls.is_full && !e.has_conflict {
                                     2
-                                } else if !e.cls.is_full {
+                                } else if e.is_my_class && !e.cls.is_full {
                                     3
-                                } else {
+                                } else if !e.cls.is_full && !e.has_conflict {
                                     4
+                                } else if !e.cls.is_full {
+                                    5
+                                } else if e.is_my_class {
+                                    6
+                                } else {
+                                    7
                                 }
                             };
                             rank(a).cmp(&rank(b)).then_with(|| a.cls.code.cmp(&b.cls.code))
@@ -641,6 +680,7 @@ pub fn RegistrationView() -> Element {
                                 let valid_cls = evals.iter().filter(|e| !e.cls.is_full && !e.has_conflict).count();
                                 let subj_selected = evals.iter().any(|e| e.cls.is_selected);
                                 let subj_pinned = evals.iter().any(|e| e.is_pinned);
+                                let subj_has_my_class = evals.iter().any(|e| e.is_my_class);
 
                                 let card_cls = if subj_selected {
                                     "reg-subject-card has-selected"
@@ -693,6 +733,8 @@ pub fn RegistrationView() -> Element {
                                                     span { class: "pill pill-green", "Đã ĐK" }
                                                 } else if subj_pinned {
                                                     span { class: "pill pill-blue", "Đã ghim" }
+                                                } else if subj_has_my_class {
+                                                    span { class: "reg-my-class-tag", "★ Lớp bạn" }
                                                 } else if classes_loaded && open_cls == 0 {
                                                     span { class: "pill pill-red", "Hết chỗ" }
                                                 }
@@ -711,7 +753,9 @@ pub fn RegistrationView() -> Element {
                                                     }
                                                 } else if evals.is_empty() {
                                                     div { class: "muted", style: "padding: 10px 4px; text-align: center; font-size: 12.5px;",
-                                                        if classes_loaded {
+                                                        if classes_loaded && active_filter == RegFilter::MyClass {
+                                                            "Môn này chưa có lớp mở riêng cho lớp {student_class}."
+                                                        } else if classes_loaded {
                                                             "Hiện chưa có lớp học phần nào mở cho môn này."
                                                         } else {
                                                             "Chạm vào tên môn để tải danh sách lớp mở."
@@ -726,6 +770,7 @@ pub fn RegistrationView() -> Element {
                                                         let is_selected = cls.is_selected;
                                                         let is_full = cls.is_full;
                                                         let is_pinned = ev.is_pinned;
+                                                        let is_my_class = ev.is_my_class;
                                                         let has_conflict = ev.has_conflict;
                                                         let label_code = if !cls.display_code.is_empty() {
                                                             &cls.display_code
@@ -748,6 +793,8 @@ pub fn RegistrationView() -> Element {
                                                             cls_card_classes.push("is-selected");
                                                         } else if has_conflict {
                                                             cls_card_classes.push("is-conflict");
+                                                        } else if is_my_class {
+                                                            cls_card_classes.push("is-my-class");
                                                         } else if is_pinned {
                                                             cls_card_classes.push("is-pinned");
                                                         }
@@ -761,11 +808,20 @@ pub fn RegistrationView() -> Element {
                                                                 key: "{cls.id}",
                                                                 class: "{cls_card_class_str}",
 
-                                                                // Hàng 1: Mã lớp + nhãn giai đoạn | Tình trạng chỗ (1 badge gọn)
+                                                                // Hàng 1: Mã lớp + nhãn giai đoạn + lớp mặc định | Tình trạng chỗ (1 badge gọn)
                                                                 div { class: "reg-class-top",
                                                                     div { class: "reg-class-id-group",
                                                                         span { class: "reg-class-code", "{label_code}" }
                                                                         span { class: "{phase_tag_cls}", "{short_phase_label(ev.phase)}" }
+                                                                        if is_my_class {
+                                                                            span { class: "reg-my-class-tag",
+                                                                                if student_class.is_empty() {
+                                                                                    "★ Lớp của bạn"
+                                                                                } else {
+                                                                                    "★ Lớp của bạn ({student_class})"
+                                                                                }
+                                                                            }
+                                                                        }
                                                                     }
                                                                     if is_selected {
                                                                         span { class: "pill pill-green", style: "font-size: 11px; padding: 3px 9px;", "Đã ĐK" }

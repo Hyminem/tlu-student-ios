@@ -526,6 +526,13 @@ impl TluClient {
     }
 
     pub async fn get_current_user(&mut self, fallback_code: &str) -> TluResult<StudentUser> {
+        // Prefer /thong-tin-sinh-vien.html which contains both full name and administrative class (Lớp học)
+        if let Ok(profile_html) = self.get_html("/thong-tin-sinh-vien.html").await {
+            let user = parse_profile_from_html(&profile_html, fallback_code);
+            if !user.full_name.is_empty() {
+                return Ok(user);
+            }
+        }
         let html = self.get_html("/lich-theo-tuan.html").await?;
         Ok(parse_profile_from_html(&html, fallback_code))
     }

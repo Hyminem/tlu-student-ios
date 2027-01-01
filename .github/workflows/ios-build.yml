@@ -19,6 +19,8 @@ jobs:
     name: Build iOS .ipa (App Store Ready Bundle)
     needs: test-core
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -83,7 +85,7 @@ jobs:
           set_or_add "CFBundleDisplayName" "string" "TLU Student"
           set_or_add "CFBundleName" "string" "TLU Student"
           set_or_add "CFBundleIdentifier" "string" "com.hyminem.tlustudent"
-          set_or_add "CFBundleShortVersionString" "string" "2.0.1"
+          set_or_add "CFBundleShortVersionString" "string" "2.0.2"
           set_or_add "CFBundleVersion" "string" "${{ github.run_number }}"
           set_or_add "CFBundleDevelopmentRegion" "string" "vi"
           set_or_add "MinimumOSVersion" "string" "15.0"
@@ -118,7 +120,8 @@ jobs:
 
           cd dist
           zip -r -y TLUStudent-unsigned.ipa Payload
-          ls -lh TLUStudent-unsigned.ipa
+          cp TLUStudent-unsigned.ipa TLUStudent-v2.0.2-unsigned.ipa
+          ls -lh TLUStudent-unsigned.ipa TLUStudent-v2.0.2-unsigned.ipa
 
       - name: Upload .ipa Artifact
         uses: actions/upload-artifact@v4
@@ -126,3 +129,23 @@ jobs:
           name: TLUStudent-iOS-unsigned-ipa
           path: dist/TLUStudent-unsigned.ipa
           retention-days: 30
+
+      - name: Publish Direct .ipa to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v2.0.2"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/TLUStudent-v2.0.2-unsigned.ipa \
+              dist/TLUStudent-unsigned.ipa \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/TLUStudent-v2.0.2-unsigned.ipa \
+              dist/TLUStudent-unsigned.ipa \
+              --latest \
+              --title "TLU Student iOS $TAG (sv.tlu.edu.vn)" \
+              --notes "Bản dựng iOS (.ipa chưa ký) hỗ trợ cổng sv.tlu.edu.vn: tự động nhận diện và gắn nhãn lớp mặc định của sinh viên khi đăng ký học phần."
+          fi

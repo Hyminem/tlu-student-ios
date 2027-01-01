@@ -195,21 +195,40 @@ pub fn parse_login_error_from_html(body: &str) -> Option<String> {
     None
 }
 
-/// Extract student name & class info from any authenticated `sv.tlu.edu.vn` page.
+/// Extract student name & administrative class (`Lớp học`, e.g. `66TCNH1`) from authenticated `sv.tlu.edu.vn` HTML.
 pub fn parse_profile_from_html(html: &str, fallback_code: &str) -> StudentUser {
     let name_re = Regex::new(r#"(?is)class="[^"]*user-account-name[^"]*"[^>]*>(.*?)</a"#).ok();
+    let label_name_re =
+        Regex::new(r#"(?is)Họ\s*(?:và\s*)?tên\s*:\s*(?:<[^>]+>\s*)*([^<\r\n]{2,60})"#).ok();
     let full_name = name_re
         .and_then(|re| re.captures(html))
         .map(|c| clean_html_text(&c[1]))
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            label_name_re
+                .and_then(|re| re.captures(html))
+                .map(|c| clean_html_text(&c[1]))
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| fallback_code.to_string());
 
-    // Try extracting class name from "Lớp học: 66TCNH1" or similar if on profile page
-    let class_re = Regex::new(r#"(?is)Lớp học[^:<]*:\s*</[^>]+>\s*<[^>]+>\s*([^<]+)"#).ok();
-    let class_name = class_re
-        .and_then(|re| re.captures(html))
-        .map(|c| clean_html_text(&c[1]))
-        .unwrap_or_default();
+    let mut class_name = String::new();
+    for pat in [
+        r#"(?is)Lớp\s*(?:học|sinh viên)?\s*:\s*(?:<[^>]+>\s*)*([A-Za-z0-9._-]{4,24})"#,
+        r#"(?is)Lớp\s*(?:học|sinh viên)?[^<]*</[^>]+>\s*<[^>]+>\s*([A-Za-z0-9._-]{4,24})"#,
+    ] {
+        if let Ok(re) = Regex::new(pat) {
+            if let Some(cap) = re.captures(html) {
+                let candidate = clean_html_text(&cap[1]);
+                if candidate.chars().any(|c| c.is_ascii_digit())
+                    && candidate.chars().any(|c| c.is_ascii_alphabetic())
+                {
+                    class_name = candidate;
+                    break;
+                }
+            }
+        }
+    }
 
     let code = fallback_code.trim().to_string();
     StudentUser {
@@ -219,6 +238,35 @@ pub fn parse_profile_from_html(html: &str, fallback_code: &str) -> StudentUser {
         class_name,
         email: String::new(),
     }
+}
+
+/// Returns `true` if `cls` belongs to the student's default administrative class (e.g. `66TCNH1`),
+/// using boundary-safe token matching so `66TCNH1` will NOT falsely match `66TCNH10`.
+pub fn is_default_class_for_student(cls: &RegistrationClass, student_class: &str) -> bool {
+    let target = student_class.trim().to_uppercase();
+    if target.len() < 3 {
+        return false;
+    }
+
+    let expected = cls
+        .raw_json
+        .get("expected_class")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let haystacks = [expected, cls.code.as_str(), cls.display_code.as_str()];
+    for h in haystacks {
+        if h.is_empty() {
+            continue;
+        }
+        let upper = h.to_uppercase();
+        for tok in upper.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if tok == target {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Parse `<select id="{select_id}">` options into `Semester` list (newest first).
@@ -1133,6 +1181,7 @@ pub fn parse_open_classes_html(
     let tr_re = Regex::new(r"(?is)<tr([^>]*)>(.*?)</tr>").unwrap();
     let cap_re = Regex::new(r"(\d+)\s*/\s*(\d+)").unwrap();
     let code_re = Regex::new(r"(?i)Mã\s*(?:lớp\s*học\s*phần|LHP)\s*:\s*([A-Za-z0-9._-]+)").unwrap();
+    let expected_re = Regex::new(r"(?i)Lớp\s*(?:học\s*)?dự\s*kiến\s*:\s*([A-Za-z0-9._-]+)").unwrap();
     let status_re = Regex::new(r"(?i)Trạng\s*thái\s*:\s*([^|\n]+)").unwrap();
     let mut out = Vec::new();
 
@@ -1191,6 +1240,19 @@ pub fn parse_open_classes_html(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| info_cell.clone());
 
+        let expected_class = expected_re
+            .captures(&joined)
+            .map(|c| c[1].trim().to_string())
+            .or_else(|| {
+                let parts: Vec<&str> = code.split('_').collect();
+                if parts.len() >= 3 {
+                    Some(parts[2].to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+
         let status = status_re
             .captures(&joined)
             .map(|c| c[1].trim().to_string())
@@ -1207,11 +1269,16 @@ pub fn parse_open_classes_html(
             || lower_all.contains("đầy lớp")
             || lower_all.contains("hết chỗ");
 
-        // Compact display label: remove redundant subject name prefix if present
-        let mut display_code = info_cell.clone();
-        if display_code.len() > 64 {
-            display_code = code.clone();
-        }
+        // Compact display label: prefer `code (expected_class)` if info_cell is long
+        let display_code = if info_cell.len() > 54 {
+            if !expected_class.is_empty() && !code.contains(&expected_class) {
+                format!("{code} ({expected_class})")
+            } else {
+                code.clone()
+            }
+        } else {
+            info_cell.clone()
+        };
 
         let id = stable_id(&format!("lhp-{period_id}-{guid}"));
         out.push(RegistrationClass {
@@ -1237,6 +1304,7 @@ pub fn parse_open_classes_html(
                 "id_loai_dk": 1,
                 "guid_lhp": guid,
                 "ma_mon_cha": row_ma_mon_cha,
+                "expected_class": expected_class,
                 "nhom_th": Value::Null,
             }),
         });
