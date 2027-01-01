@@ -88,31 +88,28 @@ pub fn RegistrationView() -> Element {
     let mut toggled_subjects = use_signal(Vec::<String>::new);
     let mut expand_all = use_signal(|| false);
 
-    // Auto-load open classes whenever subjects are expanded via search or "Mở tất cả"
+    // Auto-load open classes once when RegistrationView has unloaded subjects (non-rush mode)
     use_effect(move || {
-        let q = search.read().trim().to_lowercase();
-        let exp = *expand_all.read();
-        let reg_opt = state.registration.read().clone();
-        let Some(data) = reg_opt else {
+        let rush = *state.rush_mode.read();
+        let batch_busy = *state.batch_loading_classes.read();
+        if rush || batch_busy {
             return;
-        };
-        let matching_unloaded: Vec<String> = data
-            .subjects
-            .iter()
-            .filter(|s| {
-                !s.classes_loaded
-                    && !s.subject_code.is_empty()
-                    && (q.is_empty()
-                        || s.subject_name.to_lowercase().contains(&q)
-                        || s.subject_code.to_lowercase().contains(&q))
+        }
+        let unloaded: Vec<String> = state
+            .registration
+            .read()
+            .as_ref()
+            .map(|d| {
+                d.subjects
+                    .iter()
+                    .filter(|s| !s.classes_loaded && !s.subject_code.is_empty())
+                    .map(|s| s.subject_code.clone())
+                    .collect()
             })
-            .map(|s| s.subject_code.clone())
-            .collect();
-        let should_auto_load =
-            exp || (!q.is_empty() && !matching_unloaded.is_empty()) || data.subjects.len() <= 3;
-        if should_auto_load && !matching_unloaded.is_empty() {
+            .unwrap_or_default();
+        if !unloaded.is_empty() {
             spawn(async move {
-                state.load_classes_for_subjects(matching_unloaded).await;
+                state.load_classes_for_subjects(unloaded, Some(8)).await;
             });
         }
     });
@@ -688,7 +685,11 @@ pub fn RegistrationView() -> Element {
                                 rsx! {
                                     div { class: "row", style: "padding: 0 4px;",
                                         span { class: "muted", style: "font-size: 12px;",
-                                            "Chạm vào môn học để xem & chọn lớp mở ({visible_count} môn)"
+                                            if *state.batch_loading_classes.read() {
+                                                "Đang tự động tải lớp mở ({visible_count} môn)..."
+                                            } else {
+                                                "Chạm vào môn học để xem & chọn lớp mở ({visible_count} môn)"
+                                            }
                                         }
                                         button {
                                             class: "chip",
@@ -700,7 +701,7 @@ pub fn RegistrationView() -> Element {
                                                 if next && !codes_to_load.is_empty() {
                                                     let batch = codes_to_load.clone();
                                                     spawn(async move {
-                                                        state.load_classes_for_subjects(batch).await;
+                                                        state.load_classes_for_subjects(batch, Some(8)).await;
                                                     });
                                                 }
                                             },

@@ -83,6 +83,7 @@ pub struct AppState {
     pub reg_cache_label: Signal<Option<String>>,
     pub reg_from_offline_cache: Signal<bool>,
     pub loading_subject_code: Signal<Option<String>>,
+    pub batch_loading_classes: Signal<bool>,
 
     // Zero-config pinned list & sequential retry-only-on-error course hunter
     pub pinned_courses: Signal<Vec<PinnedCourse>>,
@@ -181,6 +182,7 @@ impl AppState {
             reg_cache_label: use_signal(|| initial_cache_label),
             reg_from_offline_cache: use_signal(|| initial_from_cache),
             loading_subject_code: use_signal(|| None),
+            batch_loading_classes: use_signal(|| false),
             pinned_courses: use_signal(|| initial_pinned),
             hunt_running: use_signal(|| false),
             hunt_status: use_signal(|| None),
@@ -845,7 +847,15 @@ impl AppState {
         self.selected_reg_period_id.set(period_id);
         let mut cli = self.client.read().clone();
         let data = cli.get_registration_data(period_id).await?;
+        let detected_cls = cli.detected_class_name().trim().to_string();
         self.client.set(cli);
+        if !detected_cls.is_empty() {
+            if let Some(ref mut u) = *self.user.write() {
+                if u.class_name.trim().is_empty() {
+                    u.class_name = detected_cls;
+                }
+            }
+        }
         if let Ok(cached) = storage::save_registration_cache(&data) {
             self.reg_cache_label
                 .set(Some(format_cache_time(cached.saved_at_ms)));
@@ -873,7 +883,15 @@ impl AppState {
     }
 
     /// Lazily load open class sections + weekly timetables for a specific subject when expanded.
-    pub async fn load_classes_for_subject(mut self, subject_code: String) {
+    pub async fn load_classes_for_subject(self, subject_code: String) {
+        self.load_classes_for_subject_with_limit(subject_code, None).await;
+    }
+
+    async fn load_classes_for_subject_with_limit(
+        mut self,
+        subject_code: String,
+        max_detail_fetches: Option<usize>,
+    ) {
         if self.loading_subject_code.read().as_deref() == Some(subject_code.as_str()) {
             return;
         }
@@ -890,7 +908,12 @@ impl AppState {
         let Some(subj) = target_subj else {
             return;
         };
-        if subj.classes_loaded {
+        if subj.classes_loaded && max_detail_fetches.is_some() {
+            return;
+        }
+        if subj.classes_loaded
+            && subj.classes.iter().all(|c| !c.timetables.is_empty() || c.is_selected)
+        {
             return;
         }
 
@@ -901,11 +924,23 @@ impl AppState {
             .find(|s| s.id == period_id)
             .map(|s| s.start_date)
             .unwrap_or(0);
+        let student_class = self
+            .user
+            .read()
+            .as_ref()
+            .map(|u| u.class_name.trim().to_string())
+            .unwrap_or_default();
 
         self.loading_subject_code.set(Some(subject_code.clone()));
         let mut cli = self.client.read().clone();
         match cli
-            .get_classes_for_subject(period_id, &subj, sem_start_ms)
+            .get_classes_for_subject_fast(
+                period_id,
+                &subj,
+                sem_start_ms,
+                &student_class,
+                max_detail_fetches,
+            )
             .await
         {
             Ok(open_classes) => {
@@ -918,7 +953,13 @@ impl AppState {
                         .find(|s| s.subject_code == subject_code)
                     {
                         for cls in open_classes {
-                            if !slot.classes.iter().any(|existing| existing.code == cls.code) {
+                            if let Some(existing) =
+                                slot.classes.iter_mut().find(|e| e.code == cls.code)
+                            {
+                                if existing.timetables.is_empty() && !cls.timetables.is_empty() {
+                                    existing.timetables = cls.timetables;
+                                }
+                            } else {
                                 slot.classes.push(cls);
                             }
                         }
@@ -946,8 +987,19 @@ impl AppState {
     }
 
     /// Sequentially load open classes for multiple expanded subjects without flooding `sv.tlu.edu.vn`.
-    pub async fn load_classes_for_subjects(self, subject_codes: Vec<String>) {
+    pub async fn load_classes_for_subjects(
+        mut self,
+        subject_codes: Vec<String>,
+        max_detail_fetches: Option<usize>,
+    ) {
+        if *self.batch_loading_classes.read() {
+            return;
+        }
+        self.batch_loading_classes.set(true);
         for code in subject_codes {
+            if !*self.is_authenticated.read() {
+                break;
+            }
             if code.is_empty() {
                 continue;
             }
@@ -961,8 +1013,10 @@ impl AppState {
             if already_loaded {
                 continue;
             }
-            self.load_classes_for_subject(code).await;
+            self.load_classes_for_subject_with_limit(code, max_detail_fetches)
+                .await;
         }
+        self.batch_loading_classes.set(false);
     }
 
     /// Strict sequential, wait-for-response course hunter for `sv.tlu.edu.vn`:

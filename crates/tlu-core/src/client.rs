@@ -13,13 +13,13 @@ use crate::models::{
     StudentMark, StudentUser, SubjectRegistrationGroup, TuitionSummary,
 };
 use crate::sv_portal::{
-    parse_asc_action_json, parse_class_detail_slots_html, parse_ctk_blocks_from_html,
-    parse_ctk_id_str, parse_grades_from_html, parse_login_error_from_html,
-    parse_open_classes_html, parse_profile_from_html, parse_registered_classes_html,
-    parse_registration_subjects_html, parse_schedule_and_exams_from_progress_html,
-    parse_schedule_and_exams_from_weekly_html, parse_semesters_from_select,
-    parse_tuition_from_kendo_json, parse_verification_token, pmt_encrypt_password,
-    vn_today_epoch_ms,
+    extract_student_class_from_html, is_default_class_for_student, parse_asc_action_json,
+    parse_class_detail_slots_html, parse_ctk_blocks_from_html, parse_ctk_id_str,
+    parse_grades_from_html, parse_login_error_from_html, parse_open_classes_html,
+    parse_profile_from_html, parse_registered_classes_html, parse_registration_subjects_html,
+    parse_schedule_and_exams_from_progress_html, parse_schedule_and_exams_from_weekly_html,
+    parse_semesters_from_select, parse_tuition_from_kendo_json, parse_verification_token,
+    pmt_encrypt_password, vn_today_epoch_ms,
 };
 
 /// Default base URL for Thuy Loi University's student portal (`sv.tlu.edu.vn` — ASC / PMT-EMS).
@@ -52,6 +52,7 @@ pub struct TluClient {
     fast_http: reqwest::Client,
     cookies: HashMap<String, String>,
     token: Option<AuthToken>,
+    detected_class_name: String,
 }
 
 impl Default for TluClient {
@@ -75,7 +76,12 @@ impl TluClient {
             fast_http: build_http_client(12, 6),
             cookies: HashMap::new(),
             token: None,
+            detected_class_name: String::new(),
         }
+    }
+
+    pub fn detected_class_name(&self) -> &str {
+        &self.detected_class_name
     }
 
     pub fn with_token(base_url: impl Into<String>, token: AuthToken) -> Self {
@@ -103,6 +109,7 @@ impl TluClient {
 
     pub fn clear_token(&mut self) {
         self.token = None;
+        self.detected_class_name.clear();
         self.cookies.clear();
     }
 
@@ -678,6 +685,9 @@ impl TluClient {
             )
             .await
             .unwrap_or_default();
+        if let Some(cls_name) = extract_student_class_from_html(&registered_html) {
+            self.detected_class_name = cls_name;
+        }
         let registered = parse_registered_classes_html(&registered_html, period_id);
 
         for reg_cls in registered {
@@ -717,6 +727,22 @@ impl TluClient {
         period_id: i64,
         subject: &SubjectRegistrationGroup,
         sem_start_ms: i64,
+    ) -> TluResult<Vec<RegistrationClass>> {
+        self.get_classes_for_subject_fast(period_id, subject, sem_start_ms, "", None)
+            .await
+    }
+
+    /// Load open class sections for a subject, prioritizing `student_class` for detail fetches.
+    /// When `max_detail_fetches` is `Some(limit)` (background auto-load), always fetches full
+    /// timetables for `student_class` sections plus up to `limit` total sections so 70-class
+    /// general subjects never stall background pre-loading.
+    pub async fn get_classes_for_subject_fast(
+        &mut self,
+        period_id: i64,
+        subject: &SubjectRegistrationGroup,
+        sem_start_ms: i64,
+        student_class: &str,
+        max_detail_fetches: Option<usize>,
     ) -> TluResult<Vec<RegistrationClass>> {
         let id_str = period_id.to_string();
         let html = self
@@ -764,8 +790,20 @@ impl TluClient {
             );
         }
 
-        // Fetch timetable & registration GUID for each class section (sequentially to avoid flooding)
+        // Prioritize the student's own administrative class first before detail fetches
+        if !student_class.is_empty() {
+            classes.sort_by_key(|c| if is_default_class_for_student(c, student_class) { 0u8 } else { 1u8 });
+        }
+
+        // Fetch timetable & registration GUID for class sections sequentially
+        let mut fetched_details = 0usize;
         for cls in &mut classes {
+            let is_mine = !student_class.is_empty() && is_default_class_for_student(cls, student_class);
+            if let Some(limit) = max_detail_fetches {
+                if !is_mine && fetched_details >= limit {
+                    continue;
+                }
+            }
             let guid = cls
                 .raw_json
                 .get("guid_lhp")
@@ -781,6 +819,7 @@ impl TluClient {
             if guid.is_empty() {
                 continue;
             }
+            fetched_details += 1;
             if let Ok(detail_html) = self
                 .post_form(
                     "/SinhVienDangKy/ChiTietLopHocPhanChoDangKy",

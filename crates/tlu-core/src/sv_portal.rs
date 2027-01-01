@@ -195,11 +195,33 @@ pub fn parse_login_error_from_html(body: &str) -> Option<String> {
     None
 }
 
+/// Extract administrative class (`Lớp học`, e.g. `66TCNH1`) from any authenticated `sv.tlu.edu.vn` HTML
+/// (including `/thong-tin-sinh-vien.html`, `/SinhVienDangKy/HocPhanDaDangKy`, `/SinhVien/GetDanhSachCongNoSinhVien`).
+pub fn extract_student_class_from_html(html: &str) -> Option<String> {
+    for pat in [
+        // Matches `<span lang="dangkyhocphan-lophoc">Lớp học</span>: 66TCNH1` and `Lớp học: <b>66TCNH1</b>`
+        r#"(?is)Lớp\s*(?:học|sinh viên)?(?:\s*</?[^>]+>)*\s*:\s*(?:</?[^>]+>\s*)*([A-Za-z0-9._-]{4,24})"#,
+        r#"(?is)Lớp\s*(?:học|sinh viên)?[^<]*</[^>]+>\s*<[^>]+>\s*([A-Za-z0-9._-]{4,24})"#,
+    ] {
+        if let Ok(re) = Regex::new(pat) {
+            for cap in re.captures_iter(html) {
+                let candidate = clean_html_text(&cap[1]);
+                if candidate.chars().any(|c| c.is_ascii_digit())
+                    && candidate.chars().any(|c| c.is_ascii_alphabetic())
+                {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Extract student name & administrative class (`Lớp học`, e.g. `66TCNH1`) from authenticated `sv.tlu.edu.vn` HTML.
 pub fn parse_profile_from_html(html: &str, fallback_code: &str) -> StudentUser {
     let name_re = Regex::new(r#"(?is)class="[^"]*user-account-name[^"]*"[^>]*>(.*?)</a"#).ok();
     let label_name_re =
-        Regex::new(r#"(?is)Họ\s*(?:và\s*)?tên\s*:\s*(?:<[^>]+>\s*)*([^<\r\n]{2,60})"#).ok();
+        Regex::new(r#"(?is)Họ\s*(?:và\s*)?tên(?:\s*</?[^>]+>)*\s*:\s*(?:</?[^>]+>\s*)*([^<\r\n]{2,60})"#).ok();
     let full_name = name_re
         .and_then(|re| re.captures(html))
         .map(|c| clean_html_text(&c[1]))
@@ -212,23 +234,7 @@ pub fn parse_profile_from_html(html: &str, fallback_code: &str) -> StudentUser {
         })
         .unwrap_or_else(|| fallback_code.to_string());
 
-    let mut class_name = String::new();
-    for pat in [
-        r#"(?is)Lớp\s*(?:học|sinh viên)?\s*:\s*(?:<[^>]+>\s*)*([A-Za-z0-9._-]{4,24})"#,
-        r#"(?is)Lớp\s*(?:học|sinh viên)?[^<]*</[^>]+>\s*<[^>]+>\s*([A-Za-z0-9._-]{4,24})"#,
-    ] {
-        if let Ok(re) = Regex::new(pat) {
-            if let Some(cap) = re.captures(html) {
-                let candidate = clean_html_text(&cap[1]);
-                if candidate.chars().any(|c| c.is_ascii_digit())
-                    && candidate.chars().any(|c| c.is_ascii_alphabetic())
-                {
-                    class_name = candidate;
-                    break;
-                }
-            }
-        }
-    }
+    let class_name = extract_student_class_from_html(html).unwrap_or_default();
 
     let code = fallback_code.trim().to_string();
     StudentUser {

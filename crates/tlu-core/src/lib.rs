@@ -570,6 +570,13 @@ mod tests {
         assert_eq!(user.full_name, "Nguyễn Văn Mẫu");
         assert_eq!(user.class_name, "66TCNH1");
 
+        // Exact sv.tlu.edu.vn HocPhanDaDangKy markup (`</span>:` before class name)
+        let har_html = r#"<td style="width:200px;"><span lang="dangkyhocphan-lophoc">Lớp học</span>: 66TCNH1 </td>"#;
+        assert_eq!(
+            sv_portal::extract_student_class_from_html(har_html).as_deref(),
+            Some("66TCNH1")
+        );
+
         let open_html = r#"
             <table>
                 <tbody>
