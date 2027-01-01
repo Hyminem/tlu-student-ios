@@ -226,7 +226,7 @@ pub fn EducationProgramSection() -> Element {
                     "Chưa có dữ liệu chương trình đào tạo"
                 }
                 div { class: "muted",
-                    "Nhấn nút tải lại ở góc trên để đồng bộ CTĐT từ sinhvien1.tlu.edu.vn."
+                    "Nhấn nút tải lại ở góc trên để đồng bộ CTĐT từ sv.tlu.edu.vn."
                 }
             }
         },

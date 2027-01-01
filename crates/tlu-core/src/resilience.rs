@@ -105,13 +105,10 @@ pub fn pick_main_register_period(periods: &[RegisterPeriod]) -> Option<&Register
     periods.first()
 }
 
-/// Known verified TLU student portal default host.
-/// Note: `sinhvien.tlu.edu.vn` is defunct, and `sv.tlu.edu.vn` uses separate credentials so it
-/// must never be silently rotated into during automatic failover.
-pub const TLU_MIRROR_HOSTS: &[&str] = &["https://sinhvien1.tlu.edu.vn"];
+/// Default TLU student portal host (`sv.tlu.edu.vn` — ASC / PMT-EMS).
+pub const TLU_MIRROR_HOSTS: &[&str] = &["https://sv.tlu.edu.vn"];
 
-/// Build the candidate host list for the active session (strictly the user's chosen portal host
-/// so credentials/tokens are never sent to a different-password portal).
+/// Build the candidate host list for the active session.
 pub fn failover_host_list(primary: &str) -> Vec<String> {
     let primary_clean = primary.trim().trim_end_matches('/').to_string();
     if !primary_clean.is_empty() {

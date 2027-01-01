@@ -378,9 +378,8 @@ fn AuthenticatedShell() -> Element {
                                                 style: "flex: 1; min-width: 0; border: none; background: transparent; color: inherit; text-align: left; padding: 0; cursor: pointer;",
                                                 onclick: move |_| {
                                                     let target = acc_target.clone();
-                                                    let rush = *state.rush_mode.read();
                                                     spawn(async move {
-                                                        state.switch_to_saved_account(target, rush).await;
+                                                        state.prepare_switch_account(target).await;
                                                     });
                                                 },
                                                 div { class: "row-start", style: "gap: 6px;",
@@ -442,8 +441,10 @@ mod tests {
     fn renders_login_screen_cleanly() {
         let html = dioxus_ssr::render_element(rsx! { App {} });
         assert!(html.contains("TLU Student"));
-        assert!(html.contains("sinhvien1.tlu.edu.vn"));
+        assert!(html.contains("sv.tlu.edu.vn"));
+        assert!(html.contains("CAPTCHA"));
         assert!(html.contains("Chính sách quyền riêng tư"));
+        assert!(!html.contains("sinhvien1.tlu.edu.vn"));
         assert!(!html.contains("Demo"));
         assert!(!html.contains("dùng thử"));
         assert!(!html.contains("2454084153"));

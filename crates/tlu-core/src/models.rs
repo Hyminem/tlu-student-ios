@@ -20,7 +20,16 @@ pub struct AuthToken {
 }
 
 fn default_token_type() -> String {
-    "Bearer".to_string()
+    "Cookie".to_string()
+}
+
+/// Login CAPTCHA + anti-forgery challenge fetched from `sv.tlu.edu.vn/sinh-vien-dang-nhap.html`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct LoginChallenge {
+    /// Base64 data URI (`data:image/png;base64,...`) rendered directly in the login UI.
+    pub captcha_data_uri: String,
+    /// Hidden `__RequestVerificationToken` required by ASP.NET MVC login POST.
+    pub verification_token: String,
 }
 
 /// Logged-in TLU student profile from `/education/api/users/getCurrentUser`.
@@ -323,8 +332,16 @@ impl RegistrationClass {
 /// Subject group containing selectable class sections during registration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SubjectRegistrationGroup {
+    #[serde(default)]
+    pub subject_code: String,
     pub subject_name: String,
     pub credits: u8,
+    #[serde(default)]
+    pub ds_hoc_phan_duoc_hoc: String,
+    #[serde(default)]
+    pub ma_mon_cha: String,
+    #[serde(default)]
+    pub classes_loaded: bool,
     pub classes: Vec<RegistrationClass>,
 }
 

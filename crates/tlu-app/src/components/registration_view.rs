@@ -495,6 +495,7 @@ pub fn RegistrationView() -> Element {
                 }
             },
             Some(ref data) => {
+                let loading_subj_now = state.loading_subject_code.read().clone();
                 let mut visible_subjects = Vec::new();
                 for subject in &data.subjects {
                     let mut evals: Vec<EvaluatedClass<'_>> = subject
@@ -503,6 +504,7 @@ pub fn RegistrationView() -> Element {
                         .filter_map(|cls| {
                             let matches_query = query.is_empty()
                                 || subject.subject_name.to_lowercase().contains(&query)
+                                || subject.subject_code.to_lowercase().contains(&query)
                                 || cls.code.to_lowercase().contains(&query)
                                 || cls.display_code.to_lowercase().contains(&query)
                                 || cls.timetables.iter().any(|t| {
@@ -548,8 +550,13 @@ pub fn RegistrationView() -> Element {
                         })
                         .collect();
 
-                    if !evals.is_empty() {
-                        // Đưa lớp đã ĐK -> đã ghim -> còn chỗ & không trùng lên đầu cho dễ chọn
+                    let include_unloaded = !subject.classes_loaded
+                        && matches!(active_filter, RegFilter::All | RegFilter::Available | RegFilter::NoConflict)
+                        && (query.is_empty()
+                            || subject.subject_name.to_lowercase().contains(&query)
+                            || subject.subject_code.to_lowercase().contains(&query));
+
+                    if !evals.is_empty() || include_unloaded {
                         evals.sort_by(|a, b| {
                             let rank = |e: &EvaluatedClass<'_>| -> u8 {
                                 if e.cls.is_selected {
@@ -602,7 +609,7 @@ pub fn RegistrationView() -> Element {
                         if visible_count > 3 {
                             div { class: "row", style: "padding: 0 4px;",
                                 span { class: "muted", style: "font-size: 12px;",
-                                    "Chạm vào môn học để mở danh sách lớp ({visible_count} môn)"
+                                    "Chạm vào môn học để xem & chọn lớp mở ({visible_count} môn)"
                                 }
                                 button {
                                     class: "chip",
@@ -620,9 +627,12 @@ pub fn RegistrationView() -> Element {
                         for (subject, evals) in visible_subjects {
                             {
                                 let subj_name = subject.subject_name.clone();
+                                let subj_code = subject.subject_code.clone();
+                                let classes_loaded = subject.classes_loaded;
                                 let toggle_key = subj_name.clone();
                                 let is_toggled = toggled_subjects.read().contains(&subj_name);
                                 let is_open = if is_toggled { !default_open } else { default_open };
+                                let is_loading_this = loading_subj_now.as_deref() == Some(subj_code.as_str());
 
                                 let total_cls = evals.len();
                                 let open_cls = evals.iter().filter(|e| !e.cls.is_full).count();
@@ -643,19 +653,36 @@ pub fn RegistrationView() -> Element {
                                         button {
                                             class: "reg-subject-head",
                                             onclick: move |_| {
-                                                let mut list = toggled_subjects.write();
-                                                if let Some(pos) = list.iter().position(|x| x == &toggle_key) {
-                                                    list.remove(pos);
-                                                } else {
-                                                    list.push(toggle_key.clone());
+                                                let will_open = !is_open;
+                                                {
+                                                    let mut list = toggled_subjects.write();
+                                                    if let Some(pos) = list.iter().position(|x| x == &toggle_key) {
+                                                        list.remove(pos);
+                                                    } else {
+                                                        list.push(toggle_key.clone());
+                                                    }
+                                                }
+                                                if will_open && !classes_loaded && !subj_code.is_empty() {
+                                                    let code = subj_code.clone();
+                                                    spawn(async move {
+                                                        state.load_classes_for_subject(code).await;
+                                                    });
                                                 }
                                             },
                                             div { style: "min-width: 0; flex: 1;",
                                                 div { class: "reg-subject-title", "{subject.subject_name}" }
                                                 div { class: "reg-subject-sub",
-                                                    "{subject.credits} TC • {open_cls}/{total_cls} lớp còn chỗ"
-                                                    if !subj_selected && valid_cls > 0 && valid_cls < open_cls {
-                                                        " • {valid_cls} không trùng"
+                                                    if !classes_loaded {
+                                                        "{subject.credits} TC"
+                                                        if !subject.subject_code.is_empty() {
+                                                            " • {subject.subject_code}"
+                                                        }
+                                                        " • Chạm để tải danh sách lớp"
+                                                    } else {
+                                                        "{subject.credits} TC • {open_cls}/{total_cls} lớp còn chỗ"
+                                                        if !subj_selected && valid_cls > 0 && valid_cls < open_cls {
+                                                            " • {valid_cls} không trùng"
+                                                        }
                                                     }
                                                 }
                                             }
@@ -664,7 +691,7 @@ pub fn RegistrationView() -> Element {
                                                     span { class: "pill pill-green", "Đã ĐK" }
                                                 } else if subj_pinned {
                                                     span { class: "pill pill-blue", "Đã ghim" }
-                                                } else if open_cls == 0 {
+                                                } else if classes_loaded && open_cls == 0 {
                                                     span { class: "pill pill-red", "Hết chỗ" }
                                                 }
                                                 span {
@@ -676,6 +703,19 @@ pub fn RegistrationView() -> Element {
 
                                         if is_open {
                                             div { class: "reg-class-list",
+                                                if is_loading_this {
+                                                    div { class: "muted", style: "padding: 12px 4px; text-align: center; font-size: 12.5px;",
+                                                        "Đang tải danh sách lớp học phần từ sv.tlu.edu.vn..."
+                                                    }
+                                                } else if evals.is_empty() {
+                                                    div { class: "muted", style: "padding: 10px 4px; text-align: center; font-size: 12.5px;",
+                                                        if classes_loaded {
+                                                            "Hiện chưa có lớp học phần nào mở cho môn này."
+                                                        } else {
+                                                            "Chạm vào tên môn để tải danh sách lớp mở."
+                                                        }
+                                                    }
+                                                }
                                                 for ev in evals {
                                                     {
                                                         let cls = ev.cls;

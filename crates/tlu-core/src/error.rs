@@ -9,7 +9,7 @@ pub enum TluError {
     #[error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")]
     SessionExpired,
 
-    #[error("Không thể kết nối đến sinhvien1.tlu.edu.vn: {0}")]
+    #[error("Không thể kết nối đến sv.tlu.edu.vn: {0}")]
     Network(String),
 
     #[error("Lỗi máy chủ TLU (HTTP {status}): {message}")]

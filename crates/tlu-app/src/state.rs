@@ -4,21 +4,14 @@ use chrono::{FixedOffset, TimeZone, Utc};
 use dioxus::prelude::*;
 use tlu_core::{
     academic_week_for_date, backoff_delay_ms, build_upcoming_reminders, clear_saved_accounts,
-    client::flatten_semesters, is_retryable_error, load_pinned_courses_for, load_saved_accounts,
-    pick_main_exam_period, pick_main_register_period, remove_saved_account,
-    request_ios_notification_permission, save_pinned_courses_for, storage, sync_ios_notifications,
-    today_vn, upsert_saved_account, CourseHour, EducationProgramProgress, EnrolledCourse,
-    ExamPeriod, ExamRoom, PinnedCourse, RegistrationClass, RegistrationPeriodData,
-    SavedAccountCredentials, SavedSession, ScheduledReminder, Semester, StudentMark, StudentUser,
-    TluClient, TluError, TuitionSummary, DEFAULT_TLU_BASE_URL,
+    is_retryable_error, load_pinned_courses_for, load_saved_accounts, pick_main_exam_period,
+    pick_main_register_period, remove_saved_account, request_ios_notification_permission,
+    save_pinned_courses_for, storage, sync_ios_notifications, today_vn, upsert_saved_account,
+    CourseHour, EducationProgramProgress, EnrolledCourse, ExamPeriod, ExamRoom, LoginChallenge,
+    PinnedCourse, RegistrationClass, RegistrationPeriodData, SavedAccountCredentials, SavedSession,
+    ScheduledReminder, Semester, StudentMark, StudentUser, TluClient, TluError, TuitionSummary,
+    DEFAULT_TLU_BASE_URL,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReauthOutcome {
-    Succeeded,
-    RetryableError(String),
-    PermanentFailure(String),
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -60,11 +53,15 @@ pub struct AppState {
 
     pub client: Signal<TluClient>,
     pub user: Signal<Option<StudentUser>>,
-    /// Kept in RAM for silent auto-reauth if TLU drops/resets token mid-rush.
-    pub session_credentials: Signal<Option<(String, String)>>,
-    /// Multi-account saved list stored locally for 1-tap switching & auto token renewal.
+    /// Saved accounts stored locally for quick prefill & per-student pinned lists.
     pub saved_accounts: Signal<Vec<SavedAccountCredentials>>,
     pub show_accounts_panel: Signal<bool>,
+
+    /// sv.tlu.edu.vn CAPTCHA challenge + prefill state for quick re-login / account switching.
+    pub login_challenge: Signal<Option<LoginChallenge>>,
+    pub captcha_loading: Signal<bool>,
+    pub prefill_username: Signal<String>,
+    pub prefill_password: Signal<String>,
 
     pub semesters: Signal<Vec<Semester>>,
     pub selected_semester_id: Signal<i64>,
@@ -85,6 +82,7 @@ pub struct AppState {
     pub registration: Signal<Option<RegistrationPeriodData>>,
     pub reg_cache_label: Signal<Option<String>>,
     pub reg_from_offline_cache: Signal<bool>,
+    pub loading_subject_code: Signal<Option<String>>,
 
     // Zero-config pinned list & sequential retry-only-on-error course hunter
     pub pinned_courses: Signal<Vec<PinnedCourse>>,
@@ -92,16 +90,14 @@ pub struct AppState {
     pub hunt_status: Signal<Option<String>>,
     pub hunt_logs: Signal<Vec<String>>,
 
-    // Zero-waste rush-hour mode & lazy per-tab loading (avoids flooding school server on startup)
+    // Zero-waste rush-hour mode & lazy per-tab loading
     pub rush_mode: Signal<bool>,
     pub schedule_loaded: Signal<bool>,
     pub exams_loaded: Signal<bool>,
     pub tuition_loaded: Signal<bool>,
     pub grades_loaded: Signal<bool>,
     pub reg_loaded: Signal<bool>,
-    /// Prevents duplicate concurrent requests for the same tab or concurrent token renewals.
     pub tab_load_in_flight: Signal<Option<AppTab>>,
-    pub reauth_in_flight: Signal<bool>,
 
     // iOS Local Notifications (3 days before exam, 30 min before class)
     pub notifications_enabled: Signal<bool>,
@@ -122,19 +118,16 @@ impl AppState {
         let mut initial_user = None;
 
         if let Ok(Some(saved)) = storage::load_session() {
-            initial_client = TluClient::with_token(saved.base_url.clone(), saved.token);
-            initial_user = Some(saved.user);
-            is_auth = true;
+            // Only restore sessions belonging to sv.tlu.edu.vn (ignore legacy sinhvien1 OAuth tokens)
+            if saved.base_url.contains("sv.tlu.edu.vn") && saved.token.token_type == "Cookie" {
+                initial_client = TluClient::with_token(saved.base_url.clone(), saved.token);
+                initial_user = Some(saved.user);
+                is_auth = true;
+            }
         }
 
         let initial_saved_accounts = load_saved_accounts();
         let active_code = initial_user.as_ref().map(|u| u.student_code.as_str());
-        let initial_creds = active_code.and_then(|code| {
-            initial_saved_accounts
-                .iter()
-                .find(|a| a.student_code.eq_ignore_ascii_case(code))
-                .map(|a| (a.student_code.clone(), a.password.clone()))
-        });
 
         let mut initial_reg = None;
         let mut initial_cache_label = None;
@@ -165,9 +158,12 @@ impl AppState {
             schedule_mode: use_signal(|| ScheduleMode::Today),
             client: use_signal(|| initial_client),
             user: use_signal(|| initial_user),
-            session_credentials: use_signal(|| initial_creds),
             saved_accounts: use_signal(|| initial_saved_accounts),
             show_accounts_panel: use_signal(|| false),
+            login_challenge: use_signal(|| None),
+            captcha_loading: use_signal(|| false),
+            prefill_username: use_signal(String::new),
+            prefill_password: use_signal(String::new),
             semesters: use_signal(Vec::new),
             selected_semester_id: use_signal(|| 0),
             selected_week: use_signal(|| 1),
@@ -184,6 +180,7 @@ impl AppState {
             registration: use_signal(|| initial_reg),
             reg_cache_label: use_signal(|| initial_cache_label),
             reg_from_offline_cache: use_signal(|| initial_from_cache),
+            loading_subject_code: use_signal(|| None),
             pinned_courses: use_signal(|| initial_pinned),
             hunt_running: use_signal(|| false),
             hunt_status: use_signal(|| None),
@@ -195,7 +192,6 @@ impl AppState {
             grades_loaded: use_signal(|| false),
             reg_loaded: use_signal(|| false),
             tab_load_in_flight: use_signal(|| None),
-            reauth_in_flight: use_signal(|| false),
             notifications_enabled: use_signal(|| true),
             scheduled_reminders: use_signal(Vec::new),
             show_notifications_panel: use_signal(|| false),
@@ -259,8 +255,6 @@ impl AppState {
         }
     }
 
-    /// Pin or unpin a class for course registration, persisted per student account
-    /// so switching accounts keeps each student's own pinned courses separate.
     pub fn toggle_pin_class(mut self, period_id: i64, class: RegistrationClass) {
         let code = self.user.read().as_ref().map(|u| u.student_code.clone());
         let mut list = self.pinned_courses.write();
@@ -279,7 +273,6 @@ impl AppState {
         let _ = save_pinned_courses_for(code.as_deref(), &list);
     }
 
-    /// Recompute and sync native iOS local notifications (3 days before exam, 30 min before class).
     pub fn sync_notifications(mut self) {
         if !*self.notifications_enabled.read() {
             sync_ios_notifications(&[]);
@@ -303,7 +296,10 @@ impl AppState {
         let scheduled = sync_ios_notifications(&reminders);
         tlu_core::log_info(
             tlu_core::LogCategory::Notif,
-            format!("Đồng bộ thông báo: {} mục ({scheduled} lịch hẹn iOS)", reminders.len()),
+            format!(
+                "Đồng bộ thông báo: {} mục ({scheduled} lịch hẹn iOS)",
+                reminders.len()
+            ),
             "",
         );
         self.scheduled_reminders.set(reminders);
@@ -324,16 +320,9 @@ impl AppState {
         }
     }
 
-    /// Remove a single saved account from the local multi-account list without deleting other saved accounts.
     pub fn remove_saved_account_entry(mut self, student_code: String, base_url: String) {
         if let Ok(updated) = remove_saved_account(&student_code, &base_url) {
             self.saved_accounts.set(updated);
-        }
-        let cur_creds = self.session_credentials.read().clone();
-        if let Some((cur_code, _)) = cur_creds {
-            if cur_code.eq_ignore_ascii_case(&student_code) {
-                self.session_credentials.set(None);
-            }
         }
         tlu_core::log_info(
             tlu_core::LogCategory::Auth,
@@ -355,6 +344,8 @@ impl AppState {
         self.show_notifications_panel.set(false);
         self.show_accounts_panel.set(false);
         self.show_legal_sheet.set(false);
+        self.prefill_username.set(String::new());
+        self.prefill_password.set(String::new());
         self.logout();
     }
 
@@ -375,83 +366,117 @@ impl AppState {
         self.grades_loaded.set(false);
         self.reg_loaded.set(false);
         self.tab_load_in_flight.set(None);
-        self.reauth_in_flight.set(false);
+        self.loading_subject_code.set(None);
     }
 
-    /// Log out of the current session while keeping ALL saved accounts intact for 1-tap switching.
     pub fn logout(mut self) {
         let _ = storage::clear_session();
         self.clear_active_user_memory();
         self.is_authenticated.set(false);
         self.user.set(None);
-        self.session_credentials.set(None);
         self.client.set(TluClient::default());
+        self.login_challenge.set(None);
         self.show_notifications_panel.set(false);
         self.show_accounts_panel.set(false);
         self.error_banner.set(None);
         self.toast_message.set(None);
     }
 
-    /// 1-tap switch directly into another saved account from either LoginView or the Header switcher.
-    pub async fn switch_to_saved_account(
-        mut self,
-        acc: SavedAccountCredentials,
-        direct_to_registration: bool,
-    ) {
+    /// Fetch a fresh CAPTCHA image & `__RequestVerificationToken` from `sv.tlu.edu.vn`.
+    pub async fn refresh_login_challenge(mut self) {
+        if *self.captcha_loading.read() {
+            return;
+        }
+        self.captcha_loading.set(true);
+        let mut cli = TluClient::new(DEFAULT_TLU_BASE_URL);
+        match cli.prepare_login_challenge().await {
+            Ok(challenge) => {
+                self.client.set(cli);
+                self.login_challenge.set(Some(challenge));
+            }
+            Err(e) => {
+                self.error_banner.set(Some(e.to_string()));
+            }
+        }
+        self.captcha_loading.set(false);
+    }
+
+    /// Pre-fill a saved account on the Login screen and load a fresh CAPTCHA so switching
+    /// accounts on `sv.tlu.edu.vn` only requires typing the 4-character CAPTCHA.
+    pub async fn prepare_switch_account(mut self, acc: SavedAccountCredentials) {
         self.show_accounts_panel.set(false);
-        self.clear_active_user_memory();
-        self.login_and_load(
-            acc.base_url,
-            acc.student_code,
-            acc.password,
-            direct_to_registration,
-        )
-        .await;
+        self.prefill_username.set(acc.student_code.clone());
+        self.prefill_password.set(acc.password.clone());
+        self.logout();
+        self.toast_message.set(Some(format!(
+            "Đã điền sẵn {} ({}) — nhập mã xác thực để vào cổng sv.tlu.edu.vn.",
+            if acc.student_name.is_empty() {
+                &acc.student_code
+            } else {
+                &acc.student_name
+            },
+            acc.student_code
+        )));
+        self.refresh_login_challenge().await;
+    }
+
+    async fn handle_session_expired(&mut self) {
+        let active_code = self.user.read().as_ref().map(|u| u.student_code.clone());
+        if let Some(code) = active_code {
+            if let Some(acc) = load_saved_accounts()
+                .into_iter()
+                .find(|a| a.student_code.eq_ignore_ascii_case(&code))
+            {
+                self.prefill_username.set(acc.student_code);
+                self.prefill_password.set(acc.password);
+            } else {
+                self.prefill_username.set(code);
+            }
+        }
+        self.logout();
+        self.error_banner.set(Some(
+            "Phiên sv.tlu.edu.vn đã hết hạn — vui lòng nhập mã xác thực để đăng nhập lại."
+                .to_string(),
+        ));
+        self.refresh_login_challenge().await;
     }
 
     pub async fn login_and_load(
         mut self,
-        base_url: String,
         username: String,
         password: String,
+        captcha: String,
         direct_to_registration: bool,
     ) {
         self.loading.set(true);
         self.error_banner.set(None);
         self.toast_message.set(None);
 
-        let mut cli = TluClient::new(base_url.clone());
-        match cli.login(&username, &password).await {
+        let verification_token = self
+            .login_challenge
+            .read()
+            .as_ref()
+            .map(|c| c.verification_token.clone())
+            .unwrap_or_default();
+
+        let mut cli = self.client.read().clone();
+        match cli
+            .login_with_captcha(&username, &password, &captcha, &verification_token)
+            .await
+        {
             Ok(token) => {
-                // In direct-to-registration rush mode, reuse cached person_id for this student code
-                // so we avoid even an extra `getCurrentUser` call while the portal is congested.
                 let profile_res = if direct_to_registration {
                     if let Some(cached_user) = storage::load_last_profile(&username) {
-                        tlu_core::log_info(
-                            tlu_core::LogCategory::Auth,
-                            "Dùng thông tin đã lưu (bỏ qua getCurrentUser để vào săn môn ngay)",
-                            format!("person_id={}", cached_user.person_id),
-                        );
                         Ok(cached_user)
                     } else {
-                        cli.get_current_user().await
+                        cli.get_current_user(&username).await
                     }
                 } else {
-                    cli.get_current_user().await
+                    cli.get_current_user(&username).await
                 };
 
                 match profile_res {
                     Ok(mut profile) => {
-                        // On normal (non-rush) login, fetch student's class_code if not already in getCurrentUser
-                        if !direct_to_registration && profile.class_name.is_empty() {
-                            if let Ok(info) = cli.get_program_info().await {
-                                if !info.class_code.is_empty() {
-                                    profile.class_name = info.class_code;
-                                }
-                            }
-                        }
-
-                        // Preserve previously known class_name from saved accounts if missing
                         if profile.class_name.is_empty() {
                             if let Some(prev) = load_saved_accounts()
                                 .into_iter()
@@ -470,15 +495,13 @@ impl AppState {
                             token,
                             user: profile.clone(),
                         });
+
                         let active_code = if !profile.student_code.is_empty() {
                             profile.student_code.clone()
                         } else {
                             username.trim().to_string()
                         };
-                        self.session_credentials
-                            .set(Some((active_code.clone(), password.clone())));
 
-                        // Upsert into multi-account saved list WITHOUT overwriting other saved accounts
                         let creds = SavedAccountCredentials {
                             person_id: profile.person_id,
                             student_code: active_code.clone(),
@@ -488,25 +511,9 @@ impl AppState {
                             base_url: resolved_url,
                         };
                         if let Ok(updated_list) = upsert_saved_account(creds.clone()) {
-                            tlu_core::log_info(
-                                tlu_core::LogCategory::Auth,
-                                format!(
-                                    "Đã lưu tài khoản ({} • {} • {}) — tổng {} tài khoản",
-                                    creds.student_name,
-                                    if creds.class_name.is_empty() {
-                                        "-"
-                                    } else {
-                                        &creds.class_name
-                                    },
-                                    creds.student_code,
-                                    updated_list.len()
-                                ),
-                                "",
-                            );
                             self.saved_accounts.set(updated_list);
                         }
 
-                        // Load this specific student's own pinned courses & clear stale previous-user data
                         self.clear_active_user_memory();
                         let student_pinned = load_pinned_courses_for(Some(&active_code));
                         if let Some(first_pin) = student_pinned.first() {
@@ -520,15 +527,11 @@ impl AppState {
                         self.client.set(cli);
                         self.user.set(Some(profile));
                         self.is_authenticated.set(true);
+                        self.login_challenge.set(None);
 
                         if direct_to_registration {
                             self.rush_mode.set(true);
                             self.active_tab.set(AppTab::Registration);
-                            tlu_core::log_info(
-                                tlu_core::LogCategory::Reg,
-                                "Vào thẳng chế độ săn môn (0 API nền)",
-                                "",
-                            );
                             self.toast_message.set(Some(
                                 "Đã đăng nhập chế độ săn môn — chỉ gửi API đăng ký khi bạn bấm Săn môn."
                                     .to_string(),
@@ -549,98 +552,16 @@ impl AppState {
             }
             Err(e) => {
                 self.error_banner.set(Some(e.to_string()));
+                self.loading.set(false);
+                // Always fetch a fresh CAPTCHA after a failed login attempt
+                self.refresh_login_challenge().await;
+                return;
             }
         }
         self.loading.set(false);
     }
 
-    /// Silently renew OAuth token for the CURRENTLY active student account if TLU resets sessions (401).
-    /// Deduplicates concurrent reauth attempts and distinguishes transient congestion errors
-    /// (502/504/timeout -> keep hunting & retry!) from permanent auth failures.
-    pub async fn try_silent_reauth(mut self) -> ReauthOutcome {
-        // If another task is already renewing the token, wait for it instead of sending duplicate POST /oauth/token
-        if *self.reauth_in_flight.read() {
-            let old_token = self
-                .client
-                .read()
-                .token()
-                .map(|t| t.access_token.clone());
-            for _ in 0..40 {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                if !*self.reauth_in_flight.read() {
-                    let new_token = self
-                        .client
-                        .read()
-                        .token()
-                        .map(|t| t.access_token.clone());
-                    if new_token.is_some() && new_token != old_token {
-                        return ReauthOutcome::Succeeded;
-                    }
-                    break;
-                }
-            }
-            if *self.reauth_in_flight.read() {
-                return ReauthOutcome::RetryableError("Đang gia hạn phiên đăng nhập...".to_string());
-            }
-        }
-
-        let active_code = self.user.read().as_ref().map(|u| u.student_code.clone());
-        let creds = self.session_credentials.read().clone().or_else(|| {
-            let accounts = load_saved_accounts();
-            if let Some(ref code) = active_code {
-                accounts
-                    .into_iter()
-                    .find(|a| a.student_code.eq_ignore_ascii_case(code))
-                    .map(|a| (a.student_code, a.password))
-            } else {
-                accounts
-                    .into_iter()
-                    .next()
-                    .map(|a| (a.student_code, a.password))
-            }
-        });
-
-        let Some((u, p)) = creds else {
-            return ReauthOutcome::PermanentFailure(
-                "Phiên đăng nhập hết hạn và chưa lưu mật khẩu để tự gia hạn. Hãy đăng nhập lại."
-                    .to_string(),
-            );
-        };
-
-        self.reauth_in_flight.set(true);
-        let mut cli = self.client.read().clone();
-        let outcome = match cli.login(&u, &p).await {
-            Ok(token) => {
-                if let Some(user) = self.user.read().clone() {
-                    let _ = storage::save_session(&SavedSession {
-                        base_url: cli.base_url().to_string(),
-                        token,
-                        user,
-                    });
-                }
-                self.session_credentials.set(Some((u, p)));
-                self.client.set(cli);
-                tlu_core::log_info(
-                    tlu_core::LogCategory::Auth,
-                    "✓ Đã tự xin token mới thành công từ tài khoản đã lưu",
-                    "",
-                );
-                if *self.hunt_running.read() {
-                    self.push_hunt_log("✓ Đã tự xin token mới thành công — tiếp tục săn môn");
-                }
-                ReauthOutcome::Succeeded
-            }
-            Err(e) if is_retryable_error(&e) => ReauthOutcome::RetryableError(e.to_string()),
-            Err(e) => ReauthOutcome::PermanentFailure(e.to_string()),
-        };
-        self.reauth_in_flight.set(false);
-        outcome
-    }
-
-    /// Load semester metadata + course hours once on demand (shared by Schedule, Exams, Registration).
-    /// Immediately stops and returns `Err(TluError::SessionExpired)` on HTTP 401 so we never cascade
-    /// into extra failed GET requests with an expired token.
-    async fn ensure_semesters_loaded(&mut self) -> Result<Option<tlu_core::Semester>, TluError> {
+    async fn ensure_semesters_loaded(&mut self) -> Result<Option<Semester>, TluError> {
         if !self.semesters.read().is_empty() {
             let sem_id = *self.selected_semester_id.read();
             let list = self.semesters.read().clone();
@@ -651,36 +572,18 @@ impl AppState {
                 .or_else(|| list.first().cloned()));
         }
 
-        let cli = self.client.read().clone();
-        let current_sem = match cli.get_current_semester().await {
-            Ok(sem) => Some(sem),
-            Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
-            Err(_) => None,
-        };
-        let years = match cli.get_school_years().await {
-            Ok(y) => y,
-            Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
-            Err(_) => Vec::new(),
-        };
-        let mut sems = flatten_semesters(&years);
-        if let Some(ref cur) = current_sem {
-            if !sems.iter().any(|s| s.id == cur.id) {
-                sems.insert(0, cur.clone());
-            }
-        }
+        let mut cli = self.client.read().clone();
+        let sems = cli.get_semesters().await?;
+        self.client.set(cli);
 
-        let target_sem = current_sem
-            .clone()
-            .or_else(|| sems.iter().find(|s| s.is_current).cloned())
+        let target_sem = sems
+            .iter()
+            .find(|s| s.is_current)
+            .cloned()
             .or_else(|| sems.first().cloned());
 
         self.semesters.set(sems);
-
-        match cli.get_course_hours().await {
-            Ok(hours) => self.course_hours.set(hours),
-            Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
-            Err(_) => {}
-        }
+        self.course_hours.set(CourseHour::default_tlu_hours());
 
         if let Some(ref sem) = target_sem {
             self.selected_semester_id.set(sem.id);
@@ -690,9 +593,6 @@ impl AppState {
         Ok(target_sem)
     }
 
-    /// Lazily load ONLY the data required for `tab` if not yet fetched.
-    /// In `rush_mode`, `AppTab::Registration` does NOT auto-fetch `findByPeriod` so zero
-    /// extra traffic is sent during registration rush hour.
     pub async fn ensure_tab_loaded(mut self, tab: AppTab) {
         if !*self.is_authenticated.read() {
             return;
@@ -715,93 +615,133 @@ impl AppState {
         self.load_tab_data(tab).await;
     }
 
-    /// Refresh ONLY the currently active tab (instead of firing 11 API requests across all tabs).
     pub async fn refresh_active_tab(mut self) {
         let tab = *self.active_tab.read();
         self.load_tab_data(tab).await;
     }
 
     async fn load_tab_data_once(&mut self, tab: AppTab) -> Result<(), TluError> {
-        let cli = self.client.read().clone();
+        let student_code = self
+            .user
+            .read()
+            .as_ref()
+            .map(|u| u.student_code.clone())
+            .unwrap_or_default();
 
         match tab {
-            AppTab::Schedule => {
+            AppTab::Schedule | AppTab::Exams => {
                 if let Some(sem) = self.ensure_semesters_loaded().await? {
-                    let list = cli.get_schedule(sem.id).await?;
-                    self.courses.set(list);
+                    let mut cli = self.client.read().clone();
+                    let (courses, exams) = cli
+                        .get_schedule_and_exams(sem.id, sem.start_date, &student_code)
+                        .await?;
+                    let periods = cli.get_exam_periods(sem.id).await.unwrap_or_default();
+                    self.client.set(cli);
+
+                    self.courses.set(courses);
+                    self.exam_rooms.set(exams);
+                    let picked_id = pick_main_exam_period(&periods).map(|p| p.id).unwrap_or(sem.id);
+                    self.exam_periods.set(periods);
+                    self.selected_exam_period_id.set(picked_id);
                     self.schedule_loaded.set(true);
-                    self.sync_notifications();
-                }
-            }
-            AppTab::Exams => {
-                if let Some(sem) = self.ensure_semesters_loaded().await? {
-                    self.load_exams_for_semester_inner(sem.id).await?;
                     self.exams_loaded.set(true);
+                    self.sync_notifications();
                 }
             }
             AppTab::Registration => {
                 let mut period_id = *self.selected_reg_period_id.read();
-                if period_id == 0 {
-                    if let Some(sem) = self.ensure_semesters_loaded().await? {
-                        if let Some(p) = pick_main_register_period(&sem.register_periods) {
-                            period_id = p.id;
-                            self.selected_reg_period_id.set(period_id);
+                let mut cli = self.client.read().clone();
+                if self.semesters.read().is_empty() || period_id == 0 {
+                    if let Ok(reg_sems) = cli.get_registration_periods().await {
+                        if !reg_sems.is_empty() {
+                            if period_id == 0 {
+                                period_id = reg_sems
+                                    .iter()
+                                    .find(|s| s.is_current)
+                                    .or_else(|| reg_sems.first())
+                                    .map(|s| s.id)
+                                    .unwrap_or(0);
+                                self.selected_reg_period_id.set(period_id);
+                            }
+                            if self.semesters.read().is_empty() {
+                                self.semesters.set(reg_sems);
+                            }
                         }
                     }
                 }
+                self.client.set(cli);
+
                 if period_id != 0 {
                     self.fetch_registration_for_period_inner(period_id).await?;
                     self.reg_loaded.set(true);
                 }
             }
             AppTab::Tuition => {
+                let mut cli = self.client.read().clone();
                 let t = cli.get_tuition().await?;
+                self.client.set(cli);
                 self.tuition.set(Some(t));
                 self.tuition_loaded.set(true);
             }
             AppTab::Grades => {
-                let loaded_grades = cli.get_grades().await?;
+                let mut cli = self.client.read().clone();
+                let (loaded_grades, inferred_class) = cli.get_grades().await?;
                 self.grades.set(loaded_grades.clone());
                 self.grades_loaded.set(true);
 
-                match cli.get_education_program(&loaded_grades).await {
-                    Ok(prog) => {
-                        let cls_code = prog.program_info.class_code.clone();
-                        if !cls_code.is_empty() {
-                            let active_code = {
-                                let mut u_guard = self.user.write();
-                                if let Some(ref mut u) = *u_guard {
-                                    if u.class_name.is_empty() {
-                                        u.class_name = cls_code.clone();
-                                        let _ = storage::save_last_profile(u);
-                                    }
-                                    Some(u.student_code.clone())
-                                } else {
-                                    None
-                                }
-                            };
-                            if let Some(code) = active_code {
-                                let maybe_acc = self
-                                    .saved_accounts
-                                    .read()
-                                    .iter()
-                                    .find(|a| a.student_code.eq_ignore_ascii_case(&code))
-                                    .cloned();
-                                if let Some(mut acc) = maybe_acc {
-                                    if acc.class_name.is_empty() {
-                                        acc.class_name = cls_code;
-                                        if let Ok(updated) = upsert_saved_account(acc) {
-                                            self.saved_accounts.set(updated);
-                                        }
-                                    }
+                if !inferred_class.is_empty() {
+                    let active_code = {
+                        let mut u_guard = self.user.write();
+                        if let Some(ref mut u) = *u_guard {
+                            if u.class_name.is_empty() {
+                                u.class_name = inferred_class.clone();
+                                let _ = storage::save_last_profile(u);
+                            }
+                            Some(u.student_code.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(code) = active_code {
+                        let maybe_acc = self
+                            .saved_accounts
+                            .read()
+                            .iter()
+                            .find(|a| a.student_code.eq_ignore_ascii_case(&code))
+                            .cloned();
+                        if let Some(mut acc) = maybe_acc {
+                            if acc.class_name.is_empty() {
+                                acc.class_name = inferred_class.clone();
+                                if let Ok(updated) = upsert_saved_account(acc) {
+                                    self.saved_accounts.set(updated);
                                 }
                             }
                         }
+                    }
+                }
+
+                let class_for_ctk = self
+                    .user
+                    .read()
+                    .as_ref()
+                    .map(|u| u.class_name.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(inferred_class);
+
+                match cli
+                    .get_education_program(&loaded_grades, &class_for_ctk)
+                    .await
+                {
+                    Ok(prog) => {
                         self.education_program.set(Some(prog));
                     }
-                    Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
+                    Err(TluError::SessionExpired) => {
+                        self.client.set(cli);
+                        return Err(TluError::SessionExpired);
+                    }
                     Err(_) => {}
                 }
+                self.client.set(cli);
             }
         }
         Ok(())
@@ -815,30 +755,13 @@ impl AppState {
         self.loading.set(true);
         self.error_banner.set(None);
 
-        let res = self.load_tab_data_once(tab).await;
-        match res {
+        match self.load_tab_data_once(tab).await {
             Ok(()) => {}
             Err(TluError::SessionExpired) => {
-                tlu_core::log_info(
-                    tlu_core::LogCategory::Auth,
-                    "Phiên hết hạn (401) — đang tự gia hạn token cho tab hiện tại",
-                    "",
-                );
-                match self.try_silent_reauth().await {
-                    ReauthOutcome::Succeeded => {
-                        if let Err(e) = self.load_tab_data_once(tab).await {
-                            self.handle_tab_load_error(tab, e);
-                        }
-                    }
-                    ReauthOutcome::RetryableError(err) => {
-                        self.error_banner.set(Some(format!(
-                            "Cổng trường đang nghẽn khi gia hạn phiên: {err}"
-                        )));
-                    }
-                    ReauthOutcome::PermanentFailure(reason) => {
-                        self.error_banner.set(Some(reason));
-                    }
-                }
+                self.tab_load_in_flight.set(None);
+                self.loading.set(false);
+                self.handle_session_expired().await;
+                return;
             }
             Err(e) => {
                 self.handle_tab_load_error(tab, e);
@@ -867,118 +790,62 @@ impl AppState {
 
     pub async fn switch_semester(mut self, semester_id: i64) {
         self.selected_semester_id.set(semester_id);
-        if let Some(sem) = self
+        let sem_start_ms = self
             .semesters
             .read()
             .iter()
             .find(|s| s.id == semester_id)
-            .cloned()
+            .map(|s| {
+                self.selected_week
+                    .set(academic_week_for_date(s, today_vn()));
+                s.start_date
+            })
+            .unwrap_or(0);
+
+        let student_code = self
+            .user
+            .read()
+            .as_ref()
+            .map(|u| u.student_code.clone())
+            .unwrap_or_default();
+
+        self.loading.set(true);
+        self.error_banner.set(None);
+        let mut cli = self.client.read().clone();
+        match cli
+            .get_schedule_and_exams(semester_id, sem_start_ms, &student_code)
+            .await
         {
-            self.selected_week
-                .set(academic_week_for_date(&sem, today_vn()));
-        }
-
-        self.loading.set(true);
-        self.error_banner.set(None);
-        let cli = self.client.read().clone();
-        let res = match cli.get_schedule(semester_id).await {
-            Ok(list) => {
-                self.courses.set(list);
-                self.load_exams_for_semester_inner(semester_id).await
-            }
-            Err(e) => Err(e),
-        };
-        if let Err(TluError::SessionExpired) = res {
-            if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
-                let retry_cli = self.client.read().clone();
-                match retry_cli.get_schedule(semester_id).await {
-                    Ok(list) => {
-                        self.courses.set(list);
-                        let _ = self.load_exams_for_semester_inner(semester_id).await;
-                    }
-                    Err(e) => self.error_banner.set(Some(e.to_string())),
-                }
-            } else {
-                self.error_banner
-                    .set(Some(TluError::SessionExpired.to_string()));
-            }
-        } else if let Err(e) = res {
-            self.error_banner.set(Some(e.to_string()));
-        }
-        self.sync_notifications();
-        self.loading.set(false);
-    }
-
-    async fn load_exams_for_semester_inner(&mut self, semester_id: i64) -> Result<(), TluError> {
-        let cli = self.client.read().clone();
-        match cli.get_exam_periods(semester_id).await {
-            Ok(periods) => {
-                let picked_id = pick_main_exam_period(&periods).map(|p| p.id).unwrap_or(0);
-                self.exam_periods.set(periods);
-                self.selected_exam_period_id.set(picked_id);
-                if picked_id != 0 {
-                    let round = *self.selected_exam_round.read();
-                    match cli.get_exam_rooms(semester_id, picked_id, round).await {
-                        Ok(rooms) => {
-                            self.exam_rooms.set(rooms);
-                            self.sync_notifications();
-                        }
-                        Err(TluError::SessionExpired) => return Err(TluError::SessionExpired),
-                        Err(_) => {}
-                    }
-                } else {
-                    self.exam_rooms.set(Vec::new());
-                }
-                Ok(())
-            }
-            Err(TluError::SessionExpired) => Err(TluError::SessionExpired),
-            Err(_) => {
-                self.exam_periods.set(Vec::new());
-                self.exam_rooms.set(Vec::new());
-                Ok(())
-            }
-        }
-    }
-
-    pub async fn load_exam_rooms(mut self, period_id: i64, round: u8) {
-        self.selected_exam_period_id.set(period_id);
-        self.selected_exam_round.set(round);
-        let sem_id = *self.selected_semester_id.read();
-        let cli = self.client.read().clone();
-        self.loading.set(true);
-        self.error_banner.set(None);
-        match cli.get_exam_rooms(sem_id, period_id, round).await {
-            Ok(rooms) => {
-                self.exam_rooms.set(rooms);
+            Ok((courses, exams)) => {
+                self.client.set(cli);
+                self.courses.set(courses);
+                self.exam_rooms.set(exams);
                 self.sync_notifications();
             }
             Err(TluError::SessionExpired) => {
-                if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
-                    let retry_cli = self.client.read().clone();
-                    match retry_cli.get_exam_rooms(sem_id, period_id, round).await {
-                        Ok(rooms) => {
-                            self.exam_rooms.set(rooms);
-                            self.sync_notifications();
-                        }
-                        Err(e) => self.error_banner.set(Some(e.to_string())),
-                    }
-                } else {
-                    self.error_banner
-                        .set(Some(TluError::SessionExpired.to_string()));
-                }
+                self.loading.set(false);
+                self.handle_session_expired().await;
+                return;
             }
             Err(e) => self.error_banner.set(Some(e.to_string())),
         }
         self.loading.set(false);
     }
 
+    pub async fn load_exam_rooms(mut self, period_id: i64, round: u8) {
+        self.selected_exam_period_id.set(period_id);
+        self.selected_exam_round.set(round);
+        let sem_id = *self.selected_semester_id.read();
+        if sem_id != 0 {
+            self.switch_semester(sem_id).await;
+        }
+    }
+
     async fn fetch_registration_for_period_inner(&mut self, period_id: i64) -> Result<(), TluError> {
         self.selected_reg_period_id.set(period_id);
-        let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
-            return Ok(());
-        };
-        let cli = self.client.read().clone();
-        let data = cli.get_registration_data(person_id, period_id).await?;
+        let mut cli = self.client.read().clone();
+        let data = cli.get_registration_data(period_id).await?;
+        self.client.set(cli);
         if let Ok(cached) = storage::save_registration_cache(&data) {
             self.reg_cache_label
                 .set(Some(format_cache_time(cached.saved_at_ms)));
@@ -994,13 +861,9 @@ impl AppState {
         match self.fetch_registration_for_period_inner(period_id).await {
             Ok(()) => {}
             Err(TluError::SessionExpired) => {
-                if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
-                    if let Err(e) = self.fetch_registration_for_period_inner(period_id).await {
-                        self.handle_tab_load_error(AppTab::Registration, e);
-                    }
-                } else {
-                    self.handle_tab_load_error(AppTab::Registration, TluError::SessionExpired);
-                }
+                self.loading.set(false);
+                self.handle_session_expired().await;
+                return;
             }
             Err(e) => {
                 self.handle_tab_load_error(AppTab::Registration, e);
@@ -1009,12 +872,81 @@ impl AppState {
         self.loading.set(false);
     }
 
-    /// Strict sequential, wait-for-response course hunter:
-    /// - Sends strictly 1 `POST add-register` request at a time and awaits its full response
-    ///   (never overlaps or duplicates requests, avoiding server congestion & package resets).
-    /// - ONLY retries a course when the server actually returns an error; on success it immediately
-    ///   commits the class and moves on to the next pinned course.
-    /// - Rotates mirror ONLY after a network/5xx error response, and silently re-authenticates on 401.
+    /// Lazily load open class sections + weekly timetables for a specific subject when expanded.
+    pub async fn load_classes_for_subject(mut self, subject_code: String) {
+        if self.loading_subject_code.read().as_deref() == Some(subject_code.as_str()) {
+            return;
+        }
+        let period_id = *self.selected_reg_period_id.read();
+        if period_id == 0 {
+            return;
+        }
+        let target_subj = self.registration.read().as_ref().and_then(|d| {
+            d.subjects
+                .iter()
+                .find(|s| s.subject_code == subject_code)
+                .cloned()
+        });
+        let Some(subj) = target_subj else {
+            return;
+        };
+        if subj.classes_loaded {
+            return;
+        }
+
+        let sem_start_ms = self
+            .semesters
+            .read()
+            .iter()
+            .find(|s| s.id == period_id)
+            .map(|s| s.start_date)
+            .unwrap_or(0);
+
+        self.loading_subject_code.set(Some(subject_code.clone()));
+        let mut cli = self.client.read().clone();
+        match cli
+            .get_classes_for_subject(period_id, &subj, sem_start_ms)
+            .await
+        {
+            Ok(open_classes) => {
+                self.client.set(cli);
+                let mut updated_cache = None;
+                if let Some(ref mut data) = *self.registration.write() {
+                    if let Some(slot) = data
+                        .subjects
+                        .iter_mut()
+                        .find(|s| s.subject_code == subject_code)
+                    {
+                        for cls in open_classes {
+                            if !slot.classes.iter().any(|existing| existing.code == cls.code) {
+                                slot.classes.push(cls);
+                            }
+                        }
+                        slot.classes_loaded = true;
+                    }
+                    updated_cache = Some(data.clone());
+                }
+                if let Some(ref data) = updated_cache {
+                    if let Ok(cached) = storage::save_registration_cache(data) {
+                        self.reg_cache_label
+                            .set(Some(format_cache_time(cached.saved_at_ms)));
+                    }
+                }
+            }
+            Err(TluError::SessionExpired) => {
+                self.loading_subject_code.set(None);
+                self.handle_session_expired().await;
+                return;
+            }
+            Err(e) => {
+                self.error_banner.set(Some(e.to_string()));
+            }
+        }
+        self.loading_subject_code.set(None);
+    }
+
+    /// Strict sequential, wait-for-response course hunter for `sv.tlu.edu.vn`:
+    /// Sends strictly 1 `POST /dang-ky-hoc-phan.html` at a time and retries ONLY on error.
     pub async fn start_or_stop_auto_hunt(mut self) {
         if *self.hunt_running.read() {
             self.hunt_running.set(false);
@@ -1025,21 +957,15 @@ impl AppState {
 
         if self.pinned_courses.read().is_empty() {
             self.toast_message.set(Some(
-                "Hãy bấm \"Ghim\" ở các lớp muốn đăng ký trước khi săn môn.".to_string(),
+                "Hãy bấm \"Ghim săn\" ở các lớp muốn đăng ký trước khi săn môn.".to_string(),
             ));
             return;
         }
 
-        let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
-            self.error_banner
-                .set(Some("Chưa có thông tin sinh viên.".to_string()));
-            return;
-        };
-
         self.hunt_running.set(true);
         self.hunt_status
             .set(Some("Đang bắt đầu gửi danh sách môn đã ghim...".to_string()));
-        self.push_hunt_log("Bắt đầu săn môn tuần tự (chỉ gửi lại khi server báo lỗi)");
+        self.push_hunt_log("Bắt đầu săn môn tuần tự trên sv.tlu.edu.vn (chỉ gửi lại khi lỗi)");
 
         let mut round_no: u32 = 0;
         let mut consecutive_errors: u32 = 0;
@@ -1077,18 +1003,19 @@ impl AppState {
                     cls.subject_name
                 )));
 
-                // Strictly 1 single POST in-flight — await full server response before doing anything else!
-                let cli = self.client.read().clone();
-                match cli
-                    .register_course_single_attempt(person_id, period_id, &cls.raw_json)
-                    .await
-                {
-                    Ok(res) => {
+                let mut cli = self.client.read().clone();
+                let res = cli
+                    .register_course_single_attempt(period_id, &cls.raw_json)
+                    .await;
+                self.client.set(cli);
+
+                match res {
+                    Ok(action) => {
                         consecutive_errors = 0;
                         self.unpin_class_by_id(cls.id);
                         self.push_hunt_log(format!(
                             "✓ {} THÀNH CÔNG: {}",
-                            cls.subject_name, res.message
+                            cls.subject_name, action.message
                         ));
                         if let Some(ref mut data) = *self.registration.write() {
                             for s in &mut data.subjects {
@@ -1102,55 +1029,29 @@ impl AppState {
                         }
                     }
                     Err(TluError::SessionExpired) => {
-                        any_error_to_retry = true;
-                        only_full_errors = false;
-                        self.hunt_status.set(Some(
-                            "Cổng trường vừa reset phiên — đang tự xin token mới...".to_string(),
-                        ));
-                        self.push_hunt_log("Phiên đăng nhập bị reset — đang tự xin token mới...");
-                        match self.try_silent_reauth().await {
-                            ReauthOutcome::Succeeded => {
-                                consecutive_errors = 0;
-                                // Break inner loop to restart cleanly with the fresh token from the first remaining class
-                                break;
-                            }
-                            ReauthOutcome::RetryableError(err) => {
-                                consecutive_errors = (consecutive_errors + 1).min(3);
-                                self.push_hunt_log(format!(
-                                    "Cổng nghẽn khi xin token mới ({err}) → chờ rồi thử lại"
-                                ));
-                                // Do not send other classes with the expired token; wait backoff then retry
-                                break;
-                            }
-                            ReauthOutcome::PermanentFailure(reason) => {
-                                self.push_hunt_log(format!("Không thể tự gia hạn phiên: {reason}"));
-                                self.error_banner.set(Some(reason));
-                                self.hunt_running.set(false);
-                                break;
-                            }
-                        }
+                        self.push_hunt_log(
+                            "Phiên sv.tlu.edu.vn bị reset — mở màn hình nhập CAPTCHA để đăng nhập lại",
+                        );
+                        self.hunt_running.set(false);
+                        self.handle_session_expired().await;
+                        return;
                     }
                     Err(e) => {
                         let msg_l = e.to_string().to_lowercase();
                         let is_full_err = msg_l.contains("đầy")
                             || msg_l.contains("full")
-                            || msg_l.contains("hết chỗ");
+                            || msg_l.contains("hết chỗ")
+                            || msg_l.contains("sĩ số");
                         let is_already_done = msg_l.contains("đã đăng ký")
                             || msg_l.contains("da dang ky")
                             || msg_l.contains("tồn tại");
-
                         let is_not_open = msg_l.contains("chưa đến")
-                            || msg_l.contains("chua den")
+                            || msg_l.contains("không được đăng ký")
                             || msg_l.contains("ngoài thời gian")
-                            || msg_l.contains("ngoai thoi gian")
                             || msg_l.contains("chưa mở")
-                            || msg_l.contains("chua mo")
                             || msg_l.contains("hệ thống")
-                            || msg_l.contains("he thong")
                             || msg_l.contains("quá tải")
-                            || msg_l.contains("qua tai")
-                            || msg_l.contains("thử lại")
-                            || msg_l.contains("thu lai");
+                            || msg_l.contains("thử lại");
 
                         if is_already_done {
                             self.unpin_class_by_id(cls.id);
@@ -1159,15 +1060,12 @@ impl AppState {
                             any_error_to_retry = true;
                             only_full_errors = false;
                             consecutive_errors = (consecutive_errors + 1).min(3);
-                            self.push_hunt_log(format!(
-                                "Lỗi {} ({}) → chờ gửi lại",
-                                cls.code, e
-                            ));
+                            self.push_hunt_log(format!("Lỗi {} ({}) → chờ gửi lại", cls.code, e));
                         } else if is_not_open {
                             any_error_to_retry = true;
                             only_full_errors = false;
                             self.push_hunt_log(format!(
-                                "Chờ mở cổng cho {} ({}) → thử lại sau khi phản hồi",
+                                "Chờ mở cổng cho {} ({}) → thử lại",
                                 cls.code, e
                             ));
                         } else if is_full_err {
@@ -1177,7 +1075,6 @@ impl AppState {
                                 cls.code
                             ));
                         } else {
-                            // Permanent rule error (e.g. prerequisite or conflict) -> stop retrying this class
                             self.unpin_class_by_id(cls.id);
                             self.push_hunt_log(format!(
                                 "Bỏ qua {} do quy định trường: {}",
@@ -1191,12 +1088,10 @@ impl AppState {
             if !*self.hunt_running.read() || self.pinned_courses.read().is_empty() {
                 continue;
             }
-
             if !any_error_to_retry {
                 break;
             }
 
-            // Only wait and retry because the previous attempt returned an error
             let base_wait_ms = if only_full_errors { 5000 } else { 2000 };
             let wait_ms = backoff_delay_ms(base_wait_ms, consecutive_errors);
             self.hunt_status.set(Some(format!(
@@ -1218,10 +1113,6 @@ impl AppState {
 
     pub async fn toggle_register_class(mut self, class_id: i64, currently_selected: bool) {
         let period_id = *self.selected_reg_period_id.read();
-        let Some(person_id) = self.user.read().as_ref().map(|u| u.person_id) else {
-            return;
-        };
-
         let raw_json = self.registration.read().as_ref().and_then(|d| {
             d.subjects
                 .iter()
@@ -1236,13 +1127,13 @@ impl AppState {
 
         self.loading.set(true);
         self.error_banner.set(None);
-        let cli = self.client.read().clone();
+        let mut cli = self.client.read().clone();
         let res = if currently_selected {
-            cli.cancel_course(person_id, period_id, &payload).await
+            cli.cancel_course(&payload).await
         } else {
-            cli.register_course_single_attempt(person_id, period_id, &payload)
-                .await
+            cli.register_course_single_attempt(period_id, &payload).await
         };
+        self.client.set(cli);
 
         match res {
             Ok(action) => {
@@ -1266,42 +1157,9 @@ impl AppState {
                 self.toast_message.set(Some(action.message));
             }
             Err(TluError::SessionExpired) => {
-                if matches!(self.try_silent_reauth().await, ReauthOutcome::Succeeded) {
-                    let retry_cli = self.client.read().clone();
-                    let retry = if currently_selected {
-                        retry_cli.cancel_course(person_id, period_id, &payload).await
-                    } else {
-                        retry_cli
-                            .register_course_single_attempt(person_id, period_id, &payload)
-                            .await
-                    };
-                    match retry {
-                        Ok(action) => {
-                            if !currently_selected {
-                                self.unpin_class_by_id(class_id);
-                            }
-                            if let Some(ref mut data) = *self.registration.write() {
-                                for s in &mut data.subjects {
-                                    for c in &mut s.classes {
-                                        if c.id == class_id {
-                                            c.is_selected = !currently_selected;
-                                            if currently_selected {
-                                                c.number_student = (c.number_student - 1).max(0);
-                                            } else {
-                                                c.number_student += 1;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            self.toast_message.set(Some(action.message));
-                        }
-                        Err(e) => self.error_banner.set(Some(e.to_string())),
-                    }
-                } else {
-                    self.error_banner
-                        .set(Some(TluError::SessionExpired.to_string()));
-                }
+                self.loading.set(false);
+                self.handle_session_expired().await;
+                return;
             }
             Err(e) => {
                 self.error_banner.set(Some(e.to_string()));

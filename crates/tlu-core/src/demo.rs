@@ -419,8 +419,12 @@ pub fn build_demo_dataset() -> DemoDataset {
         end_date: Some(sem_end_ms),
         subjects: vec![
             SubjectRegistrationGroup {
+                subject_code: "CSE481".to_string(),
                 subject_name: "Lập trình hệ thống với Rust".to_string(),
                 credits: 3,
+                ds_hoc_phan_duoc_hoc: "CSE481".to_string(),
+                ma_mon_cha: String::new(),
+                classes_loaded: true,
                 classes: vec![RegistrationClass {
                     id: 7001,
                     code: "CSE481-65CNTT1-1".to_string(),
@@ -453,8 +457,12 @@ pub fn build_demo_dataset() -> DemoDataset {
                 }],
             },
             SubjectRegistrationGroup {
+                subject_code: "CSE495".to_string(),
                 subject_name: "An toàn bảo mật thông tin".to_string(),
                 credits: 3,
+                ds_hoc_phan_duoc_hoc: "CSE495".to_string(),
+                ma_mon_cha: String::new(),
+                classes_loaded: true,
                 classes: vec![
                     RegistrationClass {
                         id: 7010,
