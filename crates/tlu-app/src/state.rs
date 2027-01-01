@@ -945,6 +945,26 @@ impl AppState {
         self.loading_subject_code.set(None);
     }
 
+    /// Sequentially load open classes for multiple expanded subjects without flooding `sv.tlu.edu.vn`.
+    pub async fn load_classes_for_subjects(self, subject_codes: Vec<String>) {
+        for code in subject_codes {
+            if code.is_empty() {
+                continue;
+            }
+            let already_loaded = self
+                .registration
+                .read()
+                .as_ref()
+                .and_then(|d| d.subjects.iter().find(|s| s.subject_code == code))
+                .map(|s| s.classes_loaded)
+                .unwrap_or(true);
+            if already_loaded {
+                continue;
+            }
+            self.load_classes_for_subject(code).await;
+        }
+    }
+
     /// Strict sequential, wait-for-response course hunter for `sv.tlu.edu.vn`:
     /// Sends strictly 1 `POST /dang-ky-hoc-phan.html` at a time and retries ONLY on error.
     pub async fn start_or_stop_auto_hunt(mut self) {
@@ -969,15 +989,27 @@ impl AppState {
 
         let mut round_no: u32 = 0;
         let mut consecutive_errors: u32 = 0;
+        let mut skipped_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
         while *self.hunt_running.read() {
-            let pinned_snapshot = self.pinned_courses.read().clone();
+            let pinned_snapshot: Vec<_> = self
+                .pinned_courses
+                .read()
+                .iter()
+                .filter(|p| !skipped_ids.contains(&p.class.id))
+                .cloned()
+                .collect();
             if pinned_snapshot.is_empty() {
-                self.hunt_status
-                    .set(Some("Hoàn tất! Đã đăng ký đủ tất cả môn đã ghim.".to_string()));
-                self.push_hunt_log("Hoàn tất săn toàn bộ danh sách môn đã ghim!");
-                self.toast_message
-                    .set(Some("Đã săn thành công toàn bộ môn đã ghim!".to_string()));
+                if self.pinned_courses.read().is_empty() {
+                    self.hunt_status
+                        .set(Some("Hoàn tất! Đã đăng ký đủ tất cả môn đã ghim.".to_string()));
+                    self.push_hunt_log("Hoàn tất săn toàn bộ danh sách môn đã ghim!");
+                    self.toast_message
+                        .set(Some("Đã săn thành công toàn bộ môn đã ghim!".to_string()));
+                } else {
+                    self.hunt_status
+                        .set(Some("Đã dừng: còn môn bị từ chối bởi quy định trường (vẫn giữ ghim).".to_string()));
+                }
                 break;
             }
 
@@ -1046,9 +1078,14 @@ impl AppState {
                             || msg_l.contains("da dang ky")
                             || msg_l.contains("tồn tại");
                         let is_not_open = msg_l.contains("chưa đến")
-                            || msg_l.contains("không được đăng ký")
+                            || msg_l.contains("chưa tới")
+                            || msg_l.contains("không nằm trong thời gian")
+                            || msg_l.contains("thời gian quy định")
                             || msg_l.contains("ngoài thời gian")
+                            || msg_l.contains("hết thời gian")
+                            || msg_l.contains("không được đăng ký")
                             || msg_l.contains("chưa mở")
+                            || msg_l.contains("đóng cổng")
                             || msg_l.contains("hệ thống")
                             || msg_l.contains("quá tải")
                             || msg_l.contains("thử lại");
@@ -1065,8 +1102,8 @@ impl AppState {
                             any_error_to_retry = true;
                             only_full_errors = false;
                             self.push_hunt_log(format!(
-                                "Chờ mở cổng cho {} ({}) → thử lại",
-                                cls.code, e
+                                "Chưa mở cổng cho {} (vẫn giữ ghim) → chờ thử lại",
+                                cls.code
                             ));
                         } else if is_full_err {
                             any_error_to_retry = true;
@@ -1075,9 +1112,10 @@ impl AppState {
                                 cls.code
                             ));
                         } else {
-                            self.unpin_class_by_id(cls.id);
+                            // Keep the pin intact so the user never loses their pinned list; skip only in this run.
+                            skipped_ids.insert(cls.id);
                             self.push_hunt_log(format!(
-                                "Bỏ qua {} do quy định trường: {}",
+                                "Tạm dừng {} do quy định trường (vẫn giữ ghim): {}",
                                 cls.code, e
                             ));
                         }

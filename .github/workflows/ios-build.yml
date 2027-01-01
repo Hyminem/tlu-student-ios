@@ -82,10 +82,10 @@ jobs:
             "$PB" -c "Set :$key $val" "$PLIST" 2>/dev/null || "$PB" -c "Add :$key $type $val" "$PLIST"
           }
 
-          set_or_add "CFBundleDisplayName" "string" "TLU Student"
-          set_or_add "CFBundleName" "string" "TLU Student"
+          set_or_add "CFBundleDisplayName" "string" "HyBanh TLU"
+          set_or_add "CFBundleName" "string" "HyBanh TLU"
           set_or_add "CFBundleIdentifier" "string" "com.hyminem.tlustudent"
-          set_or_add "CFBundleShortVersionString" "string" "2.0.2"
+          set_or_add "CFBundleShortVersionString" "string" "2.0.3"
           set_or_add "CFBundleVersion" "string" "${{ github.run_number }}"
           set_or_add "CFBundleDevelopmentRegion" "string" "vi"
           set_or_add "MinimumOSVersion" "string" "15.0"
@@ -119,15 +119,16 @@ jobs:
           ls -la "$TARGET_APP"
 
           cd dist
-          zip -r -y TLUStudent-unsigned.ipa Payload
-          cp TLUStudent-unsigned.ipa TLUStudent-v2.0.2-unsigned.ipa
-          ls -lh TLUStudent-unsigned.ipa TLUStudent-v2.0.2-unsigned.ipa
+          zip -r -y HyBanhTLU-unsigned.ipa Payload
+          cp HyBanhTLU-unsigned.ipa HyBanhTLU-v2.0.3-unsigned.ipa
+          cp HyBanhTLU-unsigned.ipa TLUStudent-unsigned.ipa
+          ls -lh HyBanhTLU-unsigned.ipa HyBanhTLU-v2.0.3-unsigned.ipa
 
       - name: Upload .ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TLUStudent-iOS-unsigned-ipa
-          path: dist/TLUStudent-unsigned.ipa
+          name: HyBanhTLU-iOS-unsigned-ipa
+          path: dist/HyBanhTLU-unsigned.ipa
           retention-days: 30
 
       - name: Publish Direct .ipa to GitHub Release
@@ -135,17 +136,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="v2.0.2"
+          TAG="v2.0.3"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
-              dist/TLUStudent-v2.0.2-unsigned.ipa \
+              dist/HyBanhTLU-v2.0.3-unsigned.ipa \
+              dist/HyBanhTLU-unsigned.ipa \
               dist/TLUStudent-unsigned.ipa \
               --clobber
           else
             gh release create "$TAG" \
-              dist/TLUStudent-v2.0.2-unsigned.ipa \
+              dist/HyBanhTLU-v2.0.3-unsigned.ipa \
+              dist/HyBanhTLU-unsigned.ipa \
               dist/TLUStudent-unsigned.ipa \
               --latest \
-              --title "TLU Student iOS $TAG (sv.tlu.edu.vn)" \
-              --notes "Bản dựng iOS (.ipa chưa ký) hỗ trợ cổng sv.tlu.edu.vn: tự động nhận diện và gắn nhãn lớp mặc định của sinh viên khi đăng ký học phần."
+              --title "HyBanh TLU iOS $TAG (sv.tlu.edu.vn)" \
+              --notes "HyBanh TLU v2.0.3: đổi logo & tên app, sửa lỗi đọc Tiết 9 -> 10 và T15-15, giữ ghim khi chưa đến giờ mở cổng săn môn, và tự động tải lớp khi bấm Mở tất cả."
           fi

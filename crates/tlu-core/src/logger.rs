@@ -248,7 +248,7 @@ pub fn export_logs_text(entries: &[LogEntry]) -> String {
     }
     let mut lines = Vec::with_capacity(entries.len() + 1);
     lines.push(format!(
-        "=== TLU Student Diagnostics ({} bản ghi) ===",
+        "=== HyBanh TLU Diagnostics ({} bản ghi) ===",
         entries.len()
     ));
     for e in entries {

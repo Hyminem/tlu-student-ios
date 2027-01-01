@@ -440,7 +440,7 @@ mod tests {
     #[test]
     fn renders_login_screen_cleanly() {
         let html = dioxus_ssr::render_element(rsx! { App {} });
-        assert!(html.contains("TLU Student"));
+        assert!(html.contains("HyBanh TLU"));
         assert!(html.contains("sv.tlu.edu.vn"));
         assert!(html.contains("CAPTCHA"));
         assert!(html.contains("Chính sách quyền riêng tư"));

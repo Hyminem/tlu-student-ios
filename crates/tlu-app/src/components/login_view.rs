@@ -68,7 +68,7 @@ pub fn LoginView() -> Element {
                 div { class: "login-sparkle-orb",
                     GeminiSparkle { size: 36 }
                 }
-                h1 { class: "login-title", "TLU Student" }
+                h1 { class: "login-title", "HyBanh TLU" }
                 p { class: "muted", style: "margin: 0; font-size: 14px;",
                     "Cổng thông tin sinh viên • sv.tlu.edu.vn"
                 }

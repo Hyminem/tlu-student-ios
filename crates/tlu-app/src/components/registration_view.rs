@@ -88,6 +88,35 @@ pub fn RegistrationView() -> Element {
     let mut toggled_subjects = use_signal(Vec::<String>::new);
     let mut expand_all = use_signal(|| false);
 
+    // Auto-load open classes whenever subjects are expanded via search or "Mở tất cả"
+    use_effect(move || {
+        let q = search.read().trim().to_lowercase();
+        let exp = *expand_all.read();
+        let reg_opt = state.registration.read().clone();
+        let Some(data) = reg_opt else {
+            return;
+        };
+        let matching_unloaded: Vec<String> = data
+            .subjects
+            .iter()
+            .filter(|s| {
+                !s.classes_loaded
+                    && !s.subject_code.is_empty()
+                    && (q.is_empty()
+                        || s.subject_name.to_lowercase().contains(&q)
+                        || s.subject_code.to_lowercase().contains(&q))
+            })
+            .map(|s| s.subject_code.clone())
+            .collect();
+        let should_auto_load =
+            exp || (!q.is_empty() && !matching_unloaded.is_empty()) || data.subjects.len() <= 3;
+        if should_auto_load && !matching_unloaded.is_empty() {
+            spawn(async move {
+                state.load_classes_for_subjects(matching_unloaded).await;
+            });
+        }
+    });
+
     let semesters = state.semesters.read().clone();
     let selected_period_id = *state.selected_reg_period_id.read();
     let reg_data = state.registration.read().clone();
@@ -625,6 +654,12 @@ pub fn RegistrationView() -> Element {
                     || active_filter == RegFilter::Selected
                     || visible_count <= 3;
 
+                let unloaded_visible_codes: Vec<String> = visible_subjects
+                    .iter()
+                    .filter(|(s, _)| !s.classes_loaded && !s.subject_code.is_empty())
+                    .map(|(s, _)| s.subject_code.clone())
+                    .collect();
+
                 rsx! {
                     if visible_subjects.is_empty() {
                         div { class: "card empty-state", style: "padding: 28px 18px;",
@@ -648,19 +683,30 @@ pub fn RegistrationView() -> Element {
                         }
                     } else {
                         if visible_count > 3 {
-                            div { class: "row", style: "padding: 0 4px;",
-                                span { class: "muted", style: "font-size: 12px;",
-                                    "Chạm vào môn học để xem & chọn lớp mở ({visible_count} môn)"
-                                }
-                                button {
-                                    class: "chip",
-                                    style: "padding: 4px 10px; font-size: 11.5px;",
-                                    onclick: move |_| {
-                                        let next = !*expand_all.read();
-                                        expand_all.set(next);
-                                        toggled_subjects.write().clear();
-                                    },
-                                    if default_open { "Thu gọn hết" } else { "Mở tất cả" }
+                            {
+                                let codes_to_load = unloaded_visible_codes.clone();
+                                rsx! {
+                                    div { class: "row", style: "padding: 0 4px;",
+                                        span { class: "muted", style: "font-size: 12px;",
+                                            "Chạm vào môn học để xem & chọn lớp mở ({visible_count} môn)"
+                                        }
+                                        button {
+                                            class: "chip",
+                                            style: "padding: 4px 10px; font-size: 11.5px;",
+                                            onclick: move |_| {
+                                                let next = !*expand_all.read();
+                                                expand_all.set(next);
+                                                toggled_subjects.write().clear();
+                                                if next && !codes_to_load.is_empty() {
+                                                    let batch = codes_to_load.clone();
+                                                    spawn(async move {
+                                                        state.load_classes_for_subjects(batch).await;
+                                                    });
+                                                }
+                                            },
+                                            if default_open { "Thu gọn hết" } else { "Mở tất cả" }
+                                        }
+                                    }
                                 }
                             }
                         }

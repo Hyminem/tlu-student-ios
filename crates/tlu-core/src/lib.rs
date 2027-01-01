@@ -617,5 +617,88 @@ mod tests {
         assert!(!is_default_class_for_student(&classes[2], "66TCNH1"));
         assert!(!is_default_class_for_student(&classes[0], ""));
     }
+
+    #[test]
+    fn parses_arrow_periods_and_colspan_progress_schedule() {
+        // 1. Real sv.tlu.edu.vn open class row (`Mã lớp học phần: BAIB40602 - 66TCNH2`)
+        let open_html = r#"
+            <table><tbody>
+                <tr data-guidlhp="guid-baib">
+                    <td>1</td>
+                    <td>
+                        <div>Thanh toán quốc tế</div>
+                        <div>Trạng thái: Mở lớp</div>
+                        <div>Mã lớp học phần: BAIB40602 - 66TCNH2</div>
+                    </td>
+                    <td>12/60</td>
+                </tr>
+            </tbody></table>
+        "#;
+        let classes = sv_portal::parse_open_classes_html(
+            open_html,
+            200,
+            "BAIB406",
+            "Thanh toán quốc tế",
+            3,
+            "BAIB406",
+        );
+        assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0].code, "BAIB40602 - 66TCNH2");
+        assert!(is_default_class_for_student(&classes[0], "66TCNH2"));
+        assert!(!is_default_class_for_student(&classes[0], "66TCNH1"));
+
+        // 2. Real sv.tlu.edu.vn detail HTML with `Tiết 9 -> 10` and multiple `Lịch học:` blocks
+        let detail_html = r#"
+            <table><tbody>
+                <tr data-guididdk="dk-1">
+                    <td>1</td>
+                    <td>
+                        Lịch học: LT - Thứ 3 (Tiết 9 -> 10 )<br/>
+                        Cơ sở: Cơ sở Hà Nội<br/>
+                        Dãy nhà: Nhà A4<br/>
+                        Phòng: 234-A4<br/>
+                        GV: Nguyễn Huyền Linh,Nguyễn Thị Vân Anh<br/>
+                        19/01/2027 - 16/02/2027<br/>
+                        Lịch học: LT - Thứ 6 (Tiết 9 -> 10 )<br/>
+                        Cơ sở: Cơ sở Hà Nội<br/>
+                        Dãy nhà: Nhà B5<br/>
+                        Phòng: 307-B5<br/>
+                        GV: Nguyễn Huyền Linh,Nguyễn Thị Vân Anh<br/>
+                        19/03/2027 - 19/03/2027
+                    </td>
+                </tr>
+            </tbody></table>
+        "#;
+        let (slots, guid_dk, _) = sv_portal::parse_class_detail_slots_html(detail_html, 0);
+        assert_eq!(guid_dk.as_deref(), Some("dk-1"));
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].day_of_week, 3);
+        assert_eq!(slots[0].start_hour, 9);
+        assert_eq!(slots[0].end_hour, 10);
+        assert_eq!(slots[0].room_name, "234-A4");
+        assert_eq!(slots[0].building_name, "Nhà A4");
+        assert_eq!(slots[0].teacher_name, "Nguyễn Huyền Linh,Nguyễn Thị Vân Anh");
+        assert_eq!(slots[1].day_of_week, 6);
+        assert_eq!(slots[1].start_hour, 9);
+        assert_eq!(slots[1].end_hour, 10);
+        assert_eq!(slots[1].room_name, "307-B5");
+
+        // 3. Progress table where colspan=2 Tiết has total_periods=45 in col 5 and range="7 - 9" in col 6
+        let progress_html = r#"
+            <table><tbody>
+                <tr>
+                    <td>1</td><td>BAIB40602</td><td>Thanh toán quốc tế</td><td>3</td>
+                    <td>Thứ 3</td><td>45</td><td>7 - 9</td><td>Lý thuyết</td>
+                    <td>234-A4</td><td>01</td><td>12:55</td><td></td><td></td>
+                    <td>19/01/2027</td><td>16/02/2027</td><td>Nguyễn Huyền Linh</td>
+                </tr>
+            </tbody></table>
+        "#;
+        let (courses, _) =
+            sv_portal::parse_schedule_and_exams_from_progress_html(progress_html, 0, "2251060099");
+        assert_eq!(courses.len(), 1);
+        assert_eq!(courses[0].timetables[0].start_hour, 7);
+        assert_eq!(courses[0].timetables[0].end_hour, 9);
+    }
 }
 

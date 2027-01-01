@@ -1,8 +1,8 @@
 [application]
-name = "TLU Student"
+name = "HyBanh TLU"
 default_platform = "ios"
 
 [bundle]
 identifier = "com.hyminem.tlustudent"
-publisher = "TLU Student"
+publisher = "HyBanh TLU"
 short_description = "Ứng dụng hỗ trợ xem lịch học, lịch thi, học phí, kết quả học tập và đăng ký tín chỉ"

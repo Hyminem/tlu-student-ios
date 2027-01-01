@@ -75,7 +75,7 @@ pub fn LegalSheet() -> Element {
                 }
 
                 div { class: "muted", style: "font-size: 12.5px; margin-top: 4px;",
-                    "TLU Student • Phiên bản 2.0.2"
+                    "HyBanh TLU • Phiên bản 2.0.3"
                 }
 
                 div { class: "divider-item", style: "margin-top: 12px;",
@@ -83,7 +83,7 @@ pub fn LegalSheet() -> Element {
                         "Tuyên bố ứng dụng độc lập"
                     }
                     p { class: "muted", style: "margin: 0; font-size: 13px; line-height: 1.5;",
-                        "TLU Student là ứng dụng tiện ích độc lập hỗ trợ sinh viên tra cứu lịch học, lịch thi, học phí, kết quả học tập và đăng ký tín chỉ. Ứng dụng không trực thuộc và không đại diện chính thức cho Trường Đại học Thủy Lợi."
+                        "HyBanh TLU là ứng dụng tiện ích độc lập hỗ trợ sinh viên tra cứu lịch học, lịch thi, học phí, kết quả học tập và đăng ký tín chỉ. Ứng dụng không trực thuộc và không đại diện chính thức cho Trường Đại học Thủy Lợi."
                     }
                 }
 

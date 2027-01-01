@@ -386,7 +386,19 @@ fn parse_ddmmyyyy_ms(s: &str) -> i64 {
 
 fn parse_day_of_week(s: &str) -> u8 {
     let lower = s.to_lowercase();
-    if lower.contains("cn") || lower.contains("chủ nhật") || lower.contains("chu nhat") {
+    if let Ok(thu_re) = Regex::new(r"thứ\s*([2-8])") {
+        if let Some(cap) = thu_re.captures(&lower) {
+            if let Ok(d) = cap[1].parse::<u8>() {
+                return d;
+            }
+        }
+    }
+    if lower.contains("chủ nhật")
+        || lower.contains("chu nhat")
+        || Regex::new(r"(?:^|[^a-z0-9])cn(?:[^a-z0-9]|$)")
+            .map(|re| re.is_match(&lower))
+            .unwrap_or(false)
+    {
         return 8;
     }
     let re = Regex::new(r"([2-8])").unwrap();
@@ -395,17 +407,54 @@ fn parse_day_of_week(s: &str) -> u8 {
         .unwrap_or(2)
 }
 
-fn parse_period_range(s: &str) -> (u8, u8) {
-    let re = Regex::new(r"(\d{1,2})\s*[-–]\s*(\d{1,2})").unwrap();
-    if let Some(cap) = re.captures(s) {
-        let a = cap[1].parse::<u8>().unwrap_or(1).clamp(1, 15);
-        let b = cap[2].parse::<u8>().unwrap_or(a).clamp(a, 15);
-        return (a, b);
+/// Parse an explicit period range like `"1 - 3"`, `"7–9"`, `"1->3"`, `"1,2,3"` where values are strictly in `1..=15`.
+fn parse_explicit_period_range(s: &str) -> Option<(u8, u8)> {
+    let range_re = Regex::new(r"(?:^|[^\d/])(\d{1,2})\s*(?:[-–~]|->|→)\s*(\d{1,2})(?:[^\d/]|$)").unwrap();
+    for cap in range_re.captures_iter(s) {
+        if let (Ok(a), Ok(b)) = (cap[1].parse::<u8>(), cap[2].parse::<u8>()) {
+            if (1..=15).contains(&a) && (a..=15).contains(&b) {
+                return Some((a, b));
+            }
+        }
     }
-    let single = Regex::new(r"(\d{1,2})").unwrap();
-    if let Some(cap) = single.captures(s) {
-        let a = cap[1].parse::<u8>().unwrap_or(1).clamp(1, 15);
-        return (a, a);
+    let comma_re = Regex::new(r"(?:^|[^\d])(\d{1,2}(?:\s*,\s*\d{1,2})+)(?:[^\d]|$)").unwrap();
+    if let Some(cap) = comma_re.captures(s) {
+        let nums: Vec<u8> = cap[1]
+            .split(',')
+            .filter_map(|p| p.trim().parse::<u8>().ok())
+            .filter(|n| (1..=15).contains(n))
+            .collect();
+        if let (Some(&first), Some(&last)) = (nums.first(), nums.last()) {
+            if first <= last {
+                return Some((first, last));
+            }
+        }
+    }
+    None
+}
+
+/// Parse a standalone single period (e.g. `"7"`, `"Tiết 7"`) strictly within `1..=15` (never clamps 30/45/2026 to 15).
+fn parse_single_period_strict(s: &str) -> Option<u8> {
+    let trimmed = s
+        .trim()
+        .trim_start_matches("Tiết")
+        .trim_start_matches("tiết")
+        .trim_start_matches(':')
+        .trim();
+    let n = trimmed.parse::<u8>().ok()?;
+    if (1..=15).contains(&n) {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+fn parse_period_range(s: &str) -> (u8, u8) {
+    if let Some(r) = parse_explicit_period_range(s) {
+        return r;
+    }
+    if let Some(n) = parse_single_period_strict(s) {
+        return (n, n);
     }
     (1, 3)
 }
@@ -456,7 +505,7 @@ pub fn parse_schedule_and_exams_from_progress_html(
         }
         let texts: Vec<String> = cells.iter().map(|(_, inner)| clean_html_text(inner)).collect();
 
-        // Full row typically has 15-16 cells (STT, Mã HP, Tên, TC, Thứ, Tiết từ, Tiết đến, Loại, Phòng, Nhóm, Giờ, Hình thức, SBD, Bắt đầu, Kết thúc, GV)
+        // Full row typically has 15-16 cells (STT, Mã HP, Tên, TC, Thứ, Tiết(1-2), Loại, Phòng, Nhóm, Giờ, Hình thức, SBD, Bắt đầu, Kết thúc, GV)
         // Rowspan continuation row has 11-12 cells (starting at Thứ).
         let (has_prefix, offset) = if texts.len() >= 14 {
             (true, 4usize)
@@ -474,16 +523,26 @@ pub fn parse_schedule_and_exams_from_progress_html(
         }
 
         let day_str = texts.get(offset).map(String::as_str).unwrap_or("");
-        // Tiết may span 2 cells (start, end) or 1 cell ("1-3")
+        // ASC `GetDanhSachLichTheoTienDo` uses `<th colspan="2">Tiết</th>`:
+        // - 2 sub-cells may be `(total_periods="45", range="1 - 3")` OR `(range="1 - 3", total="45")` OR `(start="1", end="3")`
+        // - 1 merged cell `<td colspan="2">1 - 3</td>` when `texts.len() < offset + 12`
         let (start_p, end_p, shift) = if texts.len() >= offset + 12 {
-            let p1 = texts[offset + 1].parse::<u8>().unwrap_or(0);
-            let p2 = texts[offset + 2].parse::<u8>().unwrap_or(0);
-            if p1 > 0 && p2 >= p1 {
-                (p1, p2, 2usize)
+            let c1 = texts[offset + 1].as_str();
+            let c2 = texts[offset + 2].as_str();
+            let (a, b) = if let Some(r) = parse_explicit_period_range(c1) {
+                r
+            } else if let Some(r) = parse_explicit_period_range(c2) {
+                r
             } else {
-                let (a, b) = parse_period_range(&texts[offset + 1]);
-                (a, b, 2usize)
-            }
+                match (parse_single_period_strict(c1), parse_single_period_strict(c2)) {
+                    (Some(p1), Some(p2)) if p2 >= p1 => (p1, p2),
+                    (None, Some(p2)) => (p2, p2),
+                    (Some(p1), None) => (p1, p1),
+                    (Some(p1), Some(_)) => (p1, p1),
+                    (None, None) => (1, 3),
+                }
+            };
+            (a, b, 2usize)
         } else {
             let (a, b) = parse_period_range(texts.get(offset + 1).map(String::as_str).unwrap_or(""));
             (a, b, 1usize)
@@ -1180,7 +1239,10 @@ pub fn parse_open_classes_html(
 ) -> Vec<RegistrationClass> {
     let tr_re = Regex::new(r"(?is)<tr([^>]*)>(.*?)</tr>").unwrap();
     let cap_re = Regex::new(r"(\d+)\s*/\s*(\d+)").unwrap();
-    let code_re = Regex::new(r"(?i)Mã\s*(?:lớp\s*học\s*phần|LHP)\s*:\s*([A-Za-z0-9._-]+)").unwrap();
+    let code_re = Regex::new(
+        r"(?i)Mã\s*(?:lớp\s*học\s*phần|LHP)\s*:\s*([A-Za-z0-9._-]+(?:\s*-\s*[A-Za-z0-9._-]+)?)",
+    )
+    .unwrap();
     let expected_re = Regex::new(r"(?i)Lớp\s*(?:học\s*)?dự\s*kiến\s*:\s*([A-Za-z0-9._-]+)").unwrap();
     let status_re = Regex::new(r"(?i)Trạng\s*thái\s*:\s*([^|\n]+)").unwrap();
     let mut out = Vec::new();
@@ -1244,6 +1306,15 @@ pub fn parse_open_classes_html(
             .captures(&joined)
             .map(|c| c[1].trim().to_string())
             .or_else(|| {
+                if let Some((_, rhs)) = code.split_once('-') {
+                    let cand = rhs.trim();
+                    if cand.len() >= 4
+                        && cand.chars().any(|c| c.is_ascii_digit())
+                        && cand.chars().any(|c| c.is_ascii_alphabetic())
+                    {
+                        return Some(cand.to_string());
+                    }
+                }
                 let parts: Vec<&str> = code.split('_').collect();
                 if parts.len() >= 3 {
                     Some(parts[2].to_string())
@@ -1313,16 +1384,39 @@ pub fn parse_open_classes_html(
 }
 
 /// Parse `POST /SinhVienDangKy/ChiTietLopHocPhanChoDangKy` HTML into schedule slots + registration GUID.
-/// Handles both multi-column and 2-3 column ASC detail tables where schedule info is packed into 1 cell.
+/// Handles both multi-column and 2-3 column ASC detail tables where schedule info is packed into 1 cell
+/// (including `Tiết 9 -> 10`, `Phòng: 234-A4`, `Dãy nhà: Nhà A4`, `GV: ...`, and multiple `Lịch học:` blocks).
 pub fn parse_class_detail_slots_html(
     html: &str,
     semester_start_ms: i64,
 ) -> (Vec<TimetableSlot>, Option<String>, Option<i32>) {
     let tr_re = Regex::new(r"(?is)<tr([^>]*)>(.*?)</tr>").unwrap();
     let date_re = Regex::new(r"\d{1,2}/\d{1,2}/\d{4}").unwrap();
-    let room_re = Regex::new(r"(?i)(?:Phòng|Dãy nhà|Cơ sở)\s*:\s*([^|\n]+)").unwrap();
-    let gv_re = Regex::new(r"(?i)(?:GV|Giảng viên)\s*:\s*([^|\n]+)").unwrap();
-    let tiet_re = Regex::new(r"(?i)Tiết\s*[:\s]*(\d{1,2})\s*[-–]\s*(\d{1,2})").unwrap();
+    let room_re = Regex::new(r"(?i)Phòng\s*:\s*([A-Za-z0-9._-]+)").unwrap();
+    let building_re = Regex::new(r"(?i)Dãy\s*nhà\s*:\s*([^|\n]+)").unwrap();
+    let gv_re = Regex::new(r"(?i)(?:GV|Giảng\s*viên)\s*:\s*([^|\n]+)").unwrap();
+    let tiet_re = Regex::new(r"(?i)Tiết\s*[:\s]*(\d{1,2})\s*(?:[-–~]|->|→)\s*(\d{1,2})").unwrap();
+    let split_lich_re = Regex::new(r"(?i)Lịch\s*học\s*:").unwrap();
+
+    let trim_at_next_field = |raw: &str| -> String {
+        let mut end = raw.len();
+        for marker in [
+            "Phòng:",
+            "Dãy nhà:",
+            "Cơ sở:",
+            "GV:",
+            "Giảng viên:",
+            "Lịch học:",
+        ] {
+            if let Some(pos) = raw.find(marker) {
+                end = end.min(pos);
+            }
+        }
+        if let Some(m) = date_re.find(&raw[..end]) {
+            end = end.min(m.start());
+        }
+        raw[..end].trim().trim_end_matches(',').trim().to_string()
+    };
 
     let mut slots = Vec::new();
     let mut guid_dk: Option<String> = None;
@@ -1352,70 +1446,101 @@ pub fn parse_class_detail_slots_html(
         let texts: Vec<String> = cells.iter().map(|(_, c)| clean_html_text(c)).collect();
         let joined = texts.join(" | ");
         let lower = joined.to_lowercase();
-        if !lower.contains("thứ") && !lower.contains("tiết") && !lower.contains("cn") {
+        if !lower.contains("thứ") && !lower.contains("tiết") && !lower.contains("chủ nhật") {
             continue;
         }
 
-        let day = parse_day_of_week(&joined);
-        let (sp, ep) = tiet_re
-            .captures(&joined)
-            .map(|c| {
-                let a = c[1].parse::<u8>().unwrap_or(1).clamp(1, 15);
-                let b = c[2].parse::<u8>().unwrap_or(a).clamp(a, 15);
-                (a, b)
-            })
-            .unwrap_or_else(|| parse_period_range(&joined));
+        // Some ASC responses pack multiple `Lịch học:` entries inside one <tr>; split cleanly if so.
+        let blocks: Vec<String> = if split_lich_re.find_iter(&joined).count() >= 2 {
+            split_lich_re
+                .split(&joined)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        } else {
+            vec![joined.clone()]
+        };
 
-        let dates: Vec<i64> = date_re
-            .find_iter(&joined)
-            .map(|m| parse_ddmmyyyy_ms(m.as_str()))
-            .collect();
-        let start_ms = dates.first().copied().unwrap_or(0);
-        let end_ms = dates.get(1).copied().unwrap_or(start_ms);
-        let (w1, w2) = compute_weeks_from_dates(semester_start_ms, start_ms, end_ms);
+        for block in blocks {
+            let block_lower = block.to_lowercase();
+            if !block_lower.contains("thứ")
+                && !block_lower.contains("tiết")
+                && !block_lower.contains("chủ nhật")
+            {
+                continue;
+            }
 
-        let room = room_re
-            .captures(&joined)
-            .map(|c| c[1].trim().to_string())
-            .or_else(|| {
-                texts
-                    .iter()
-                    .find(|t| t.to_lowercase().contains("phòng") || (t.contains('-') && t.len() <= 20))
-                    .cloned()
-            })
-            .unwrap_or_default();
-        let teacher = gv_re
-            .captures(&joined)
-            .map(|c| c[1].trim().to_string())
-            .or_else(|| {
-                texts
-                    .iter()
-                    .rev()
-                    .find(|t| {
-                        t.split_whitespace().count() >= 2
-                            && !t.contains('/')
-                            && !t.to_lowercase().contains("tiết")
-                            && !t.to_lowercase().contains("thứ")
-                    })
-                    .cloned()
-            })
-            .unwrap_or_default();
+            let day = parse_day_of_week(&block);
+            let (sp, ep) = tiet_re
+                .captures(&block)
+                .and_then(|c| {
+                    let a = c[1].parse::<u8>().ok()?;
+                    let b = c[2].parse::<u8>().ok()?;
+                    if (1..=15).contains(&a) && (a..=15).contains(&b) {
+                        Some((a, b))
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| parse_explicit_period_range(&block))
+                .unwrap_or((1, 3));
 
-        slots.push(TimetableSlot {
-            id: stable_id(&format!("dtl-{day}-{sp}-{ep}-{room}-{start_ms}")),
-            day_of_week: day,
-            from_week: w1,
-            to_week: w2,
-            start_date: start_ms,
-            end_date: end_ms,
-            start_hour: sp,
-            end_hour: ep,
-            start_hour_id: sp as i64,
-            end_hour_id: ep as i64,
-            room_name: room,
-            building_name: String::new(),
-            teacher_name: teacher,
-        });
+            let dates: Vec<i64> = date_re
+                .find_iter(&block)
+                .map(|m| parse_ddmmyyyy_ms(m.as_str()))
+                .collect();
+            let start_ms = dates.first().copied().unwrap_or(0);
+            let end_ms = dates.get(1).copied().unwrap_or(start_ms);
+            let (w1, w2) = compute_weeks_from_dates(semester_start_ms, start_ms, end_ms);
+
+            let room = room_re
+                .captures(&block)
+                .map(|c| c[1].trim().to_string())
+                .or_else(|| {
+                    texts
+                        .iter()
+                        .find(|t| t.to_lowercase().contains("phòng") || (t.contains('-') && t.len() <= 20))
+                        .cloned()
+                })
+                .unwrap_or_default();
+            let building = building_re
+                .captures(&block)
+                .map(|c| trim_at_next_field(&c[1]))
+                .unwrap_or_default();
+            let teacher = gv_re
+                .captures(&block)
+                .map(|c| trim_at_next_field(&c[1]))
+                .or_else(|| {
+                    texts
+                        .iter()
+                        .rev()
+                        .find(|t| {
+                            t.split_whitespace().count() >= 2
+                                && !t.contains('/')
+                                && !t.to_lowercase().contains("tiết")
+                                && !t.to_lowercase().contains("thứ")
+                        })
+                        .cloned()
+                })
+                .unwrap_or_default();
+
+            slots.push(TimetableSlot {
+                id: stable_id(&format!("dtl-{day}-{sp}-{ep}-{room}-{start_ms}")),
+                day_of_week: day,
+                from_week: w1,
+                to_week: w2,
+                start_date: start_ms,
+                end_date: end_ms,
+                start_hour: sp,
+                end_hour: ep,
+                start_hour_id: sp as i64,
+                end_hour_id: ep as i64,
+                room_name: room,
+                building_name: building,
+                teacher_name: teacher,
+            });
+        }
     }
 
     (slots, guid_dk, nhom_th)
