@@ -1,9 +1,9 @@
 use dioxus::prelude::*;
 use tlu_core::{
     class_phase, day_of_week_label, detect_conflicts_against_enrolled,
-    detect_conflicts_against_selected, is_default_class_for_student, max_semester_week,
-    registration_split_week, session_phase, sessions_for_registration_classes, RegistrationClass,
-    ScheduleConflict, StudyPhase,
+    detect_conflicts_against_selected, format_vn_date, is_default_class_for_student,
+    max_semester_week, registration_split_week, session_phase, sessions_for_registration_classes,
+    CourseHour, RegistrationClass, ScheduleConflict, StudyPhase, TimetableSlot,
 };
 
 use crate::components::icons::{
@@ -33,6 +33,38 @@ fn short_day_label(day: u8) -> &'static str {
         8 => "CN",
         _ => "?",
     }
+}
+
+fn format_slot_clock_range(slot: &TimetableSlot, hours: &[CourseHour]) -> String {
+    let start = hours
+        .iter()
+        .find(|h| h.index_number == slot.start_hour)
+        .map(|h| h.start_string.as_str())
+        .unwrap_or("");
+    let end = hours
+        .iter()
+        .find(|h| h.index_number == slot.end_hour.max(slot.start_hour))
+        .map(|h| h.end_string.as_str())
+        .unwrap_or("");
+    if !start.is_empty() && !end.is_empty() {
+        format!("{start}–{end}")
+    } else {
+        String::new()
+    }
+}
+
+fn format_slot_date_range(slot: &TimetableSlot) -> String {
+    if slot.start_date > 0 {
+        let d1 = format_vn_date(slot.start_date);
+        if slot.end_date > 0 && slot.end_date != slot.start_date {
+            let d2 = format_vn_date(slot.end_date);
+            if d1 != d2 {
+                return format!("{d1} – {d2}");
+            }
+        }
+        return d1;
+    }
+    format!("Tuần {}–{}", slot.from_week, slot.to_week)
 }
 
 fn short_phase_label(phase: StudyPhase) -> &'static str {
@@ -883,23 +915,36 @@ pub fn RegistrationView() -> Element {
                                                                     }
                                                                 }
 
-                                                                // Hàng 2: Lịch học tách cột rõ Thứ/Tiết | Phòng • Tuần • Giảng viên
+                                                                // Hàng 2: Lịch học tách cột rõ Thứ/Tiết | Giờ cụ thể • Phòng • Ngày học • Giảng viên
                                                                 div { class: "reg-slot-list",
                                                                     if cls.timetables.is_empty() {
                                                                         div { class: "muted", style: "font-size: 12px;", "Chưa có lịch chi tiết" }
                                                                     } else {
                                                                         for slot in &cls.timetables {
-                                                                            div { class: "reg-slot-row",
-                                                                                span { class: "reg-time-chip",
-                                                                                    "{short_day_label(slot.day_of_week)} • Tiết {slot.start_hour}–{slot.end_hour}"
-                                                                                }
-                                                                                div { class: "reg-slot-meta",
-                                                                                    div {
-                                                                                        "{slot.full_room()} • Tuần {slot.from_week}–{slot.to_week}"
-                                                                                    }
-                                                                                    if !slot.teacher_name.is_empty() {
-                                                                                        div { class: "reg-slot-teacher",
-                                                                                            "GV: {slot.teacher_name}"
+                                                                            {
+                                                                                let clock = format_slot_clock_range(slot, &hours);
+                                                                                let date_range = format_slot_date_range(slot);
+                                                                                rsx! {
+                                                                                    div { class: "reg-slot-row",
+                                                                                        span { class: "reg-time-chip",
+                                                                                            "{short_day_label(slot.day_of_week)} • Tiết {slot.start_hour}–{slot.end_hour}"
+                                                                                        }
+                                                                                        div { class: "reg-slot-meta",
+                                                                                            div {
+                                                                                                if !clock.is_empty() {
+                                                                                                    "{clock} • {slot.full_room()}"
+                                                                                                } else {
+                                                                                                    "{slot.full_room()}"
+                                                                                                }
+                                                                                            }
+                                                                                            div { class: "reg-slot-teacher",
+                                                                                                "{date_range}"
+                                                                                            }
+                                                                                            if !slot.teacher_name.is_empty() {
+                                                                                                div { class: "reg-slot-teacher",
+                                                                                                    "GV: {slot.teacher_name}"
+                                                                                                }
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }

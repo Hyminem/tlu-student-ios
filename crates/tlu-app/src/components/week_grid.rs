@@ -97,7 +97,14 @@ pub fn WeekGrid(
                                             };
                                             let name = entry.session.subject_name.clone();
                                             let room = entry.session.room.clone();
-                                            let key = format!("{}-{:?}", entry.session.course_id, entry.kind);
+                                            let show_room = !room.is_empty() && !(tag.is_some() && room == "Chưa xếp");
+                                            let key = format!(
+                                                "{}-{:?}-{}-{}",
+                                                entry.session.course_id,
+                                                entry.kind,
+                                                entry.session.from_week,
+                                                entry.session.start_period
+                                            );
                                             let selected = entry.clone();
                                             rsx! {
                                                 div {
@@ -108,11 +115,13 @@ pub fn WeekGrid(
                                                     div { style: "overflow: hidden; text-overflow: ellipsis;",
                                                         "{name}"
                                                     }
-                                                    div { style: "opacity: 0.88; font-size: 10px;",
+                                                    div { style: "opacity: 0.9; font-size: 9.5px; display: flex; flex-wrap: wrap; align-items: center; gap: 3px; line-height: 1.15;",
                                                         if let Some(t) = tag {
-                                                            span { class: "grid-tag", "{t}" }
+                                                            span { class: "grid-tag", style: "margin-right: 0;", "{t}" }
                                                         }
-                                                        "{room}"
+                                                        if show_room {
+                                                            span { style: "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{room}" }
+                                                        }
                                                     }
                                                 }
                                             }

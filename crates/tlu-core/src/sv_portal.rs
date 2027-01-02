@@ -390,12 +390,12 @@ fn parse_ddmmyyyy_ms(s: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn parse_day_of_week(s: &str) -> u8 {
+fn parse_day_of_week_opt(s: &str) -> Option<u8> {
     let lower = s.to_lowercase();
     if let Ok(thu_re) = Regex::new(r"thứ\s*([2-8])") {
         if let Some(cap) = thu_re.captures(&lower) {
             if let Ok(d) = cap[1].parse::<u8>() {
-                return d;
+                return Some(d);
             }
         }
     }
@@ -405,12 +405,14 @@ fn parse_day_of_week(s: &str) -> u8 {
             .map(|re| re.is_match(&lower))
             .unwrap_or(false)
     {
-        return 8;
+        return Some(8);
     }
     let re = Regex::new(r"([2-8])").unwrap();
-    re.captures(&lower)
-        .and_then(|c| c[1].parse::<u8>().ok())
-        .unwrap_or(2)
+    re.captures(&lower).and_then(|c| c[1].parse::<u8>().ok())
+}
+
+fn parse_day_of_week(s: &str) -> u8 {
+    parse_day_of_week_opt(s).unwrap_or(2)
 }
 
 /// Parse an explicit period range like `"1 - 3"`, `"7–9"`, `"1->3"`, `"1,2,3"` where values are strictly in `1..=15`.
@@ -595,7 +597,9 @@ pub fn parse_schedule_and_exams_from_progress_html(
                 round: 1,
             });
         } else {
-            let day = parse_day_of_week(day_str);
+            let Some(day) = parse_day_of_week_opt(day_str) else {
+                continue;
+            };
             let (from_week, to_week) = compute_weeks_from_dates(semester_start_ms, start_ms, end_ms);
             let slot = TimetableSlot {
                 id: stable_id(&format!("slot-{cur_code}-{day}-{start_p}-{end_p}-{start_date_str}")),

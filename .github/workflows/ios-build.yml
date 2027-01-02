@@ -85,7 +85,7 @@ jobs:
           set_or_add "CFBundleDisplayName" "string" "HyBanh TLU"
           set_or_add "CFBundleName" "string" "HyBanh TLU"
           set_or_add "CFBundleIdentifier" "string" "com.hyminem.tlustudent"
-          set_or_add "CFBundleShortVersionString" "string" "2.0.4"
+          set_or_add "CFBundleShortVersionString" "string" "2.0.5"
           set_or_add "CFBundleVersion" "string" "${{ github.run_number }}"
           set_or_add "CFBundleDevelopmentRegion" "string" "vi"
           set_or_add "MinimumOSVersion" "string" "15.0"
@@ -120,9 +120,9 @@ jobs:
 
           cd dist
           zip -r -y HyBanhTLU-unsigned.ipa Payload
-          cp HyBanhTLU-unsigned.ipa HyBanhTLU-v2.0.4-unsigned.ipa
+          cp HyBanhTLU-unsigned.ipa HyBanhTLU-v2.0.5-unsigned.ipa
           cp HyBanhTLU-unsigned.ipa TLUStudent-unsigned.ipa
-          ls -lh HyBanhTLU-unsigned.ipa HyBanhTLU-v2.0.4-unsigned.ipa
+          ls -lh HyBanhTLU-unsigned.ipa HyBanhTLU-v2.0.5-unsigned.ipa
 
       - name: Upload .ipa Artifact
         uses: actions/upload-artifact@v4
@@ -136,19 +136,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="v2.0.4"
+          TAG="v2.0.5"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
-              dist/HyBanhTLU-v2.0.4-unsigned.ipa \
+              dist/HyBanhTLU-v2.0.5-unsigned.ipa \
               dist/HyBanhTLU-unsigned.ipa \
               dist/TLUStudent-unsigned.ipa \
               --clobber
           else
             gh release create "$TAG" \
-              dist/HyBanhTLU-v2.0.4-unsigned.ipa \
+              dist/HyBanhTLU-v2.0.5-unsigned.ipa \
               dist/HyBanhTLU-unsigned.ipa \
               dist/TLUStudent-unsigned.ipa \
               --latest \
               --title "HyBanh TLU iOS $TAG (sv.tlu.edu.vn)" \
-              --notes "HyBanh TLU v2.0.4: sửa nhận diện lớp hành chính (<span>Lớp học</span>: 66TCNH1) để bật nút lọc ★ Lớp của bạn, và tự động tải danh sách lớp mở ngay khi vào tab Đăng ký học."
+              --notes "HyBanh TLU v2.0.5: sửa lỗi TrùngChưa xếp trên bảng lịch học và hiển thị đầy đủ giờ học + khoảng ngày cụ thể (dd/mm/yyyy) trong màn hình Đăng ký học."
           fi

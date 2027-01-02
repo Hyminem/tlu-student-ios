@@ -75,7 +75,7 @@ pub fn LegalSheet() -> Element {
                 }
 
                 div { class: "muted", style: "font-size: 12.5px; margin-top: 4px;",
-                    "HyBanh TLU • Phiên bản 2.0.4"
+                    "HyBanh TLU • Phiên bản 2.0.5"
                 }
 
                 div { class: "divider-item", style: "margin-top: 12px;",
